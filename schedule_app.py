@@ -104,6 +104,53 @@ def set_titlebar_color(win, bg=None, fg=None):
         pass
 
 
+_WNDPROC_REFS = {}
+
+
+def install_freeze_hook(win, is_frozen):
+    """창 이동/크기 조절/최대화를 막는 윈도우 메시지 훅 (Windows 전용).
+    is_frozen()이 True일 때만 동작하며, 닫기·최소화·내부 기능은 그대로 동작"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        user32.GetParent.argtypes = [wintypes.HWND]
+        user32.GetParent.restype = wintypes.HWND
+        hwnd = user32.GetParent(win.winfo_id()) or win.winfo_id()
+        if hwnd in _WNDPROC_REFS:
+            return
+        WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT,
+                                     wintypes.WPARAM, wintypes.LPARAM)
+        setl = getattr(user32, "SetWindowLongPtrW", None) or user32.SetWindowLongW
+        setl.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+        setl.restype = ctypes.c_void_p
+        call = user32.CallWindowProcW
+        call.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT,
+                         wintypes.WPARAM, wintypes.LPARAM]
+        call.restype = ctypes.c_ssize_t
+        state = {"old": None}
+
+        def proc(h, msg, w, l):
+            try:
+                if is_frozen():
+                    if msg == 0x0112 and (w & 0xFFF0) in (0xF000, 0xF010, 0xF030):
+                        return 0            # WM_SYSCOMMAND: SIZE / MOVE / MAXIMIZE
+                    if msg == 0x0084:       # WM_NCHITTEST: 크기 조절 테두리 → 일반 테두리
+                        r = call(state["old"], h, msg, w, l)
+                        return 18 if 10 <= r <= 17 else r
+            except Exception:
+                pass
+            return call(state["old"], h, msg, w, l)
+
+        cb = WNDPROC(proc)
+        state["old"] = setl(hwnd, -4, ctypes.cast(cb, ctypes.c_void_p))  # GWLP_WNDPROC
+        _WNDPROC_REFS[hwnd] = (cb, state)
+    except Exception:
+        pass
+
+
 def set_frame_locked(win, locked):
     """크기 조절 테두리/최대화 버튼 스타일 제거(고정) 또는 복원 (Windows 전용).
     테두리가 없어지므로 가장자리에 크기 조절 화살표 커서가 나타나지 않음"""
@@ -795,6 +842,7 @@ class App(tk.Tk):
         self.title("일정 기록 / 관리")
         self.geometry("1000x640")
         self.settings = load_settings()
+        self.restore_geometry()
         self.settings_win = None
         self.swatches = {}
         self._marked_day = None
@@ -908,6 +956,15 @@ class App(tk.Tk):
                         variable=self.var_fixed_h,
                         command=self.on_toggle_fixed_h).pack(anchor="w", pady=(0, 4))
 
+        self.var_frozen = tk.BooleanVar(value=self.settings.get("frozen", False))
+        frz = ttk.Frame(right)
+        frz.pack(anchor="w", fill="x", pady=(0, 4))
+        ttk.Checkbutton(frz, text="화면 동결", style="V.TCheckbutton",
+                        variable=self.var_frozen,
+                        command=self.on_toggle_freeze).pack(side="left")
+        ttk.Button(frz, text="창 위치 저장", style="Slim.TButton",
+                   command=self.save_window_pos).pack(side="left", padx=8)
+
         name = self.settings.get("theme", DEFAULT_THEME)
         self.apply_theme(name if name in THEMES else DEFAULT_THEME, save=False)
         self.on_toggle_alert()
@@ -915,6 +972,7 @@ class App(tk.Tk):
         self.after(1000, self.poll_popups)
         self.bind_all("<Button-1>", self.on_global_click, add="+")
         self.apply_window_fix()
+        self.after(300, self.apply_freeze)
 
     # ----- 테마 -----
     def apply_theme(self, name, save=True):
@@ -1155,6 +1213,55 @@ class App(tk.Tk):
         if abs(w - self.cal._last_w) >= 8 or abs(h - self.cal._last_h) >= 8:
             self.cal._last_w, self.cal._last_h = w, h
             self.cal._redraw_after_resize()
+
+    def restore_geometry(self):
+        """저장된 창 위치/크기로 시작 (화면 밖이면 화면 안으로 보정)"""
+        g = self.settings.get("win_geom")
+        if not g:
+            return
+        try:
+            w, h = int(g["w"]), int(g["h"])
+            x, y = int(g["x"]), int(g["y"])
+            x = max(0, min(x, self.winfo_screenwidth() - 100))
+            y = max(0, min(y, self.winfo_screenheight() - 100))
+            self.geometry(f"{w}x{h}+{x}+{y}")
+        except (KeyError, ValueError, TypeError, tk.TclError):
+            pass
+
+    def save_window_pos(self):
+        self.update_idletasks()
+        if self.state() != "normal":
+            return messagebox.showinfo("창 위치 저장", "창을 일반 크기로 돌린 뒤 저장하세요.")
+        self.settings["win_geom"] = {"x": self.winfo_x(), "y": self.winfo_y(),
+                                     "w": self.winfo_width(), "h": self.winfo_height()}
+        save_settings(self.settings)
+        messagebox.showinfo("창 위치 저장", "현재 창 위치와 크기를 저장했습니다.\n"
+                            "다음 실행부터 이 위치에서 시작합니다.")
+
+    def apply_freeze(self):
+        """화면 동결: 저장 위치로 이동한 뒤 이동/크기 조절/최대화를 막음"""
+        install_freeze_hook(self, lambda: bool(self.settings.get("frozen", False)))
+        if not self.settings.get("frozen", False):
+            return
+        try:
+            if self.state() != "normal":
+                self.state("normal")
+            if not self.settings.get("win_geom"):
+                self.update_idletasks()
+                self.settings["win_geom"] = {
+                    "x": self.winfo_x(), "y": self.winfo_y(),
+                    "w": self.winfo_width(), "h": self.winfo_height()}
+                save_settings(self.settings)
+            self.restore_geometry()
+        except tk.TclError:
+            pass
+
+    def on_toggle_freeze(self):
+        self.settings["frozen"] = self.var_frozen.get()
+        save_settings(self.settings)
+        self.cal.suspend_resize = True
+        self.apply_freeze()
+        self.after(300, self._end_fix_redraw)
 
     def caret_color(self):
         """입력칸 커서 색: 어두운 입력칸이면 약간 어두운 흰색, 밝은 입력칸이면 글자색"""
