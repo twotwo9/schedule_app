@@ -1729,12 +1729,12 @@ class App(tk.Tk):
                         if self.panel_visible:
                             self.focus_title_end()
                         else:
-                            self.open_quick_add()
+                            self.open_quick_add(lab)
                         return
         except Exception:
             return
 
-    def open_quick_add(self):
+    def open_quick_add(self, anchor=None):
         """입력 패널이 닫힌 상태에서 날짜 더블클릭 시 간단 일정 추가창 표시"""
         old = getattr(self, "quick_win", None)
         if old is not None:
@@ -1827,10 +1827,46 @@ class App(tk.Tk):
 
         win.update_idletasks()
         w, h = win.winfo_reqwidth(), win.winfo_reqheight()
-        x = self.winfo_x() + (self.winfo_width() - w) // 2
-        y = self.winfo_y() + (self.winfo_height() - h) // 2
-        win.geometry(f"+{max(0, x)}+{max(0, y)}")
+        wl, wt, sw, sh = 0, 0, self.winfo_screenwidth(), self.winfo_screenheight() - 60
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+                r = wintypes.RECT()
+                if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0):
+                    wl, wt, sw, sh = r.left, r.top, r.right, r.bottom   # 작업 영역(작업표시줄 제외)
+            except Exception:
+                pass
+        h += 50                                  # 제목 표시줄/테두리 여유
+        try:
+            ax, ay = anchor.winfo_rootx(), anchor.winfo_rooty()
+            aw, ah = anchor.winfo_width(), anchor.winfo_height()
+            if ax - w - 4 >= 0:                 # 1순위: 날짜 칸 왼쪽
+                x, y = ax - w - 4, ay
+            elif ax + aw + 4 + w <= sw:         # 2순위: 날짜 칸 오른쪽
+                x, y = ax + aw + 4, ay
+            else:                               # 좌우 모두 불가: 아래, 안 되면 위
+                x = ax + (aw - w) // 2
+                if ay + ah + 4 + h <= sh:
+                    y = ay + ah + 4
+                elif ay - h - 4 >= 0:
+                    y = ay - h - 4
+                else:
+                    y = (sh - h) // 2
+        except Exception:
+            x = self.winfo_x() + (self.winfo_width() - w) // 2
+            y = self.winfo_y() + (self.winfo_height() - h) // 2
+        x = max(wl, min(x, sw - w))
+        y = max(wt, min(y, sh - h))
+        win.geometry(f"+{x}+{y}")
         win.deiconify()
+        win.update_idletasks()
+        try:                                     # 실제 크기로 한 번 더 보정
+            over = win.winfo_rooty() + win.winfo_height() + 8 - sh
+            if over > 0:
+                win.geometry(f"+{win.winfo_x()}+{max(wt, win.winfo_y() - over)}")
+        except tk.TclError:
+            pass
         win.lift()
         win.focus_force()
         e_title.focus_set()
