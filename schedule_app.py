@@ -867,7 +867,7 @@ class App(tk.Tk):
 
         self.var_fixed_h = tk.BooleanVar(value=self.settings.get("fixed_height", False))
         self.cal.fixed_height = self.var_fixed_h.get()
-        ttk.Checkbutton(right, text="날짜 세로크기 유지", style="V.TCheckbutton",
+        ttk.Checkbutton(right, text="날짜 세로 간격 유지", style="V.TCheckbutton",
                         variable=self.var_fixed_h,
                         command=self.on_toggle_fixed_h).pack(anchor="w", pady=(0, 4))
 
@@ -910,6 +910,7 @@ class App(tk.Tk):
                foreground=[("disabled", T["other"])])
         st.configure("TCombobox", fieldbackground=T["field"], background=T["header"],
                      foreground=T["fg"], arrowcolor=T["fg"], bordercolor=T["border"],
+                     insertcolor=self.caret_color(),
                      selectbackground=T["field"], selectforeground=T["fg"])
         st.map("TCombobox",
                fieldbackground=[("readonly", T["field"]), ("disabled", T["header"])],
@@ -939,6 +940,10 @@ class App(tk.Tk):
         st.map("Treeview", background=[("selected", T["accent"])],
                foreground=[("selected", T["accent_fg"])])
         st.configure("Treeview.Heading", background=T["header"], foreground=T["fg"])
+        st.map("Treeview.Heading",
+               background=[("active", T["header"]), ("pressed", T["header"])],
+               foreground=[("active", T["fg"]), ("pressed", T["fg"])],
+               relief=[("active", "flat"), ("pressed", "flat")])
         if hasattr(self, "tree_lines"):
             self.update_tree_lines()
         self.after_idle(self.apply_titlebar)
@@ -1063,6 +1068,15 @@ class App(tk.Tk):
         save_settings(self.settings)
         self.apply_theme(self.theme_name, save=False)
 
+    def caret_color(self):
+        """입력칸 커서 색: 어두운 입력칸이면 약간 어두운 흰색, 밝은 입력칸이면 글자색"""
+        try:
+            r, g, b = self.winfo_rgb(T["field"])
+            lum = (0.299 * r + 0.587 * g + 0.114 * b) / 65535
+        except tk.TclError:
+            return T["fg"]
+        return "#d9d9d9" if lum < 0.5 else T["fg"]
+
     def apply_titlebar(self):
         bg = self.settings.get("titlebar_bg")
         fg = self.settings.get("titlebar_fg")
@@ -1136,8 +1150,16 @@ class App(tk.Tk):
             self.settings_win.lift()
             return
         win = tk.Toplevel(self)
+        win.withdraw()
+        win.attributes("-alpha", 0.0)
         win.title("설정")
-        win.geometry("460x600")
+        self.update_idletasks()
+        w, h = 460, 600
+        x = self.winfo_rootx() + (self.winfo_width() - w) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - h) // 2
+        x = max(0, min(x, self.winfo_screenwidth() - w))
+        y = max(0, min(y, self.winfo_screenheight() - h))
+        win.geometry(f"{w}x{h}+{x}+{y}")
         win.configure(bg=T["bg"])
         win.transient(self)
         self.settings_win = win
@@ -1177,7 +1199,6 @@ class App(tk.Tk):
                        command=lambda k=key: self.clear_titlebar(k)).pack(
                 side="left", padx=(4, 0))
         self.refresh_titlebar_swatches()
-        self.after(60, self.apply_titlebar)
 
         tab_cal = ttk.Frame(nb, padding=12)
         nb.add(tab_cal, text="달력 설정")
@@ -1258,6 +1279,13 @@ class App(tk.Tk):
                 anchor="w", pady=6)
 
         ttk.Button(win, text="닫기", command=win.destroy).pack(pady=(0, 8))
+
+        win.update_idletasks()
+        win.deiconify()
+        set_titlebar_color(win, self.settings.get("titlebar_bg"),
+                           self.settings.get("titlebar_fg"))
+        win.update()
+        win.attributes("-alpha", 1.0)
 
     # ----- 일정 -----
     def refresh_marks(self):
