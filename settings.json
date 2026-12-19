@@ -6,5 +6,10 @@
     "event": "#408080"
   },
   "next_month_move": true,
-  "month_move": false
+  "month_move": false,
+  "show_titles": true,
+  "title_gap": 4,
+  "title_size": 8,
+  "panel_visible": true,
+  "title_align": "left"
 }

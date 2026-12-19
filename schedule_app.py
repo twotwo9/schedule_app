@@ -5,6 +5,7 @@ import queue
 import sqlite3
 import datetime as dt
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk, messagebox, colorchooser
 
 import requests
@@ -24,6 +25,14 @@ SETTINGS_PATH = os.path.join(BASE_DIR, "settings.json")
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 FMT = "%Y-%m-%d %H:%M"
+ARROW_W, ARROW_H = 6, 11   # 패널 접기/펴기 화살표 크기(px) - 좌우 동일
+ALIGN_KO = {"left": "왼쪽", "center": "가운데", "right": "오른쪽"}
+ALIGN_KEY = {v: k for k, v in ALIGN_KO.items()}
+ANCHOR_MID = {"left": "w", "center": "center", "right": "e"}
+ANCHOR_TOP = {"left": "nw", "center": "n", "right": "ne"}
+TITLE_GAP = 8       # 숫자 띠와 제목 사이 기본 간격(px)
+TITLE_CHARS = 5     # 달력 칸에 표시할 제목 최대 글자 수
+CELL_WIDTH = 4      # 제목 표시 시 날짜 칸 최소 폭 (실제 폭은 창 크기에 맞춰 늘어남)
 TIME_VALUES = [f"{h:02d}:{m:02d}" for h in range(24) for m in (0, 30)]  # 24시간, 30분 단위
 REMIND_VALUES = [str(v) for v in range(0, 181, 10)]                      # 알림: 0~180분, 10분 단위
 
@@ -60,7 +69,11 @@ T = dict(THEMES[DEFAULT_THEME])
 
 TODAY_DEFAULT = {"라이트": "#ffd180", "다크": "#9a6700", "블랙": "#9a6700",
                  "세피아": "#e8b66b", "네이비": "#b8860b", "연녹색": "#ffd180"}
+NUM_DEFAULT = {"라이트": "#bbdefb", "다크": "#37506b", "블랙": "#2a3f5a",
+               "세피아": "#d2b48c", "네이비": "#2f4a7d", "연녹색": "#b7dcb0"}
 COLOR_ITEMS = (("event", "일정이 있는 날"),
+               ("daynum", "제목 있는 날의 숫자 배경"),
+               ("title", "달력 칸 제목 글자색"),
                ("today", "오늘 날짜"),
                ("selected", "선택한 날짜 (등록 위치)"))
 
@@ -160,7 +173,8 @@ def events_on(date_str):
 
 def all_events():
     with db() as c:
-        return c.execute("SELECT id, title, event_dt FROM events").fetchall()
+        return c.execute(
+            "SELECT id, title, event_dt FROM events ORDER BY event_dt, id").fetchall()
 
 
 # ---------- 알림 ----------
@@ -220,11 +234,152 @@ MONTH_LABEL_WIDTH_KO = 4   # "12월" 표시 폭 (잘리면 5로 늘리세요)
 MONTH_LABEL_WIDTH_EN = 9   # "September" 등 영문 월 이름 폭
 
 
+class _FakeEvent:
+    def __init__(self, widget):
+        self.widget = widget
+
+
 class WeekendCalendar(Calendar):
     allow_month_move = True
+    show_titles = True
+    titles = {}
+    title_size = None
+    num_align = "center"
+    title_align = "center"
+    title_gap = TITLE_GAP
+    _label_day = {}
+    _badges = {}
+    _titled = set()
+    _tf = None
+    _tf_size = None
+    _last_w = 0
+    _resize_job = None
+    _w0 = None
+    _a0 = None
+    _p0 = None
+    _f0 = None
     marks = {}
     _other_label = None
     _other_saved = ("", "")
+
+    def _day_of(self, label):
+        if label in self._titled:
+            return self._label_day[label]
+        first = str(label.cget("text")).split("\n")[0].strip()
+        if first.isdigit():
+            return int(first)
+        day = self._label_day.get(label)
+        if day is None:
+            raise ValueError("no day")
+        return day
+
+    def _get_badge(self, label):
+        badge = self._badges.get(label)
+        if badge is None:
+            badge = tk.Label(label, bd=0, padx=0, pady=0, highlightthickness=0)
+            badge.bind("<Button-1>", lambda e, lab=label: self._on_click(_FakeEvent(lab)))
+            self._badges[label] = badge
+        return badge
+
+    def _title_font_obj(self):
+        size = self.title_size
+        if not size:
+            return None
+        if self._tf is None or self._tf_size != size:
+            base = tkfont.nametofont("TkDefaultFont")
+            self._tf = tkfont.Font(self, family=base.actual("family"), size=size)
+            self._tf_size = size
+        return self._tf
+
+    def _paint_titles(self):
+        """제목이 있는 날: 숫자는 맨 위 띠(별도 배경색), 제목은 간격을 두고 그 아래에 표시"""
+        first = self._calendar[0][0]
+        if self._w0 is None:
+            self._w0 = first.cget("width")
+            self._a0 = first.cget("anchor")
+            self._p0 = first.cget("padding")
+            self._f0 = first.cget("font")
+        self._titled.clear()
+        badge_h = tkfont.nametofont("TkDefaultFont").metrics("linespace")
+        tfont = self._title_font_obj()
+        max_chars = self._title_chars()
+        for week in self._calendar:
+            for label in week:
+                try:
+                    day = self._day_of(label)
+                except (ValueError, tk.TclError):
+                    continue
+                self._label_day[label] = day
+                badge = self._badges.get(label)
+                if not self.show_titles:
+                    px = 0 if self.num_align == "center" else 4
+                    label.configure(
+                        text=str(day), width=self._w0, justify=self.num_align,
+                        anchor=(self._a0 if self.num_align == "center"
+                                else ANCHOR_MID[self.num_align]),
+                        padding=((px, 0, px, 0) if px else self._p0), font=self._f0)
+                    if badge is not None:
+                        badge.place_forget()
+                    continue
+                off = self._month_offset(label, day)
+                year, month = self._date.year, self._date.month + off
+                if month == 0:
+                    year, month = year - 1, 12
+                elif month == 13:
+                    year, month = year + 1, 1
+                names = []
+                try:
+                    names = self.titles.get(self.date(year, month, day), [])
+                except ValueError:
+                    pass
+                if names:
+                    shown = "\n".join(
+                        n if len(n) <= max_chars else n[:max_chars] + "…"
+                        for n in names)
+                    self._titled.add(label)
+                    tx = 0 if self.title_align == "center" else 4
+                    label.configure(text=shown, width=CELL_WIDTH,
+                                    justify=self.title_align,
+                                    anchor=ANCHOR_TOP[self.title_align],
+                                    font=tfont or self._f0,
+                                    padding=(tx, badge_h + self.title_gap, tx, 0))
+                    badge = self._get_badge(label)
+                    badge.configure(text=str(day), bg=T.get("num_bg", "#bbdefb"),
+                                    fg=T.get("num_fg", "#000000"),
+                                    anchor=ANCHOR_MID[self.num_align],
+                                    padx=0 if self.num_align == "center" else 4)
+                    badge.place(x=0, y=0, relwidth=1)
+                    badge.lift()
+                else:
+                    nx = 0 if self.num_align == "center" else 4
+                    label.configure(text=f"{day}\n ", width=CELL_WIDTH,
+                                    justify=self.num_align,
+                                    anchor=ANCHOR_TOP[self.num_align],
+                                    padding=((nx, 0, nx, 0) if nx else self._p0),
+                                    font=self._f0)
+                    if badge is not None:
+                        badge.place_forget()
+
+    def _apply_title_color(self):
+        fg = T.get("title_fg")
+        if not fg:
+            return
+        for label in self._titled:
+            try:
+                if str(label.cget("style")).startswith("sel"):
+                    continue
+                label.configure(foreground=fg)
+            except tk.TclError:
+                pass
+
+    def _unbind_hover(self):
+        for week in self._calendar:
+            for label in week:
+                for ev in ("<Enter>", "<Leave>", "<Motion>"):
+                    try:
+                        label.unbind(ev)
+                    except tk.TclError:
+                        pass
 
     def _month_offset(self, label, day):
         """다른 달 칸이면 이전(-1)/다음(+1), 현재 달이면 0 (이벤트 태그와 무관한 위치 기준)"""
@@ -252,7 +407,7 @@ class WeekendCalendar(Calendar):
         for week in self._calendar:
             for label in week:
                 try:
-                    day = int(label.cget("text"))
+                    day = self._day_of(label)
                 except (ValueError, tk.TclError):
                     continue
                 off = self._month_offset(label, day)
@@ -290,7 +445,7 @@ class WeekendCalendar(Calendar):
         for week in rows:
             for label in week:
                 try:
-                    if int(label.cget("text")) == sd.day and \
+                    if self._day_of(label) == sd.day and \
                             self._month_offset(label, sd.day) == (-1 if before else 1):
                         self._other_label = label
                         self._other_saved = (str(label.cget("foreground")),
@@ -320,12 +475,18 @@ class WeekendCalendar(Calendar):
         try:
             if "disabled" in label.state():
                 return
-            day = int(label.cget("text"))
+            day = self._day_of(label)
         except (ValueError, tk.TclError):
             return
         off = self._month_offset(label, day)
         if off == 0:
-            return super()._on_click(event)
+            if not self.show_titles:
+                return super()._on_click(event)
+            self._remove_selection()
+            self._sel_date = self.date(self._date.year, self._date.month, day)
+            self._display_selection()
+            self.event_generate("<<CalendarSelected>>")
+            return
         if self.allow_month_move:
             (self._prev_month if off < 0 else self._next_month)()
             year, month = self._date.year, self._date.month
@@ -340,6 +501,44 @@ class WeekendCalendar(Calendar):
         self._display_selection()
         self.event_generate("<<CalendarSelected>>")
 
+    def stretch_cells(self):
+        """날짜 칸이 달력 크기에 맞춰 같이 늘어나고 줄어들도록 설정"""
+        try:
+            labels = [lab for week in self._calendar for lab in week]
+            master = labels[0].master
+            for c in {int(lab.grid_info()["column"]) for lab in labels}:
+                master.columnconfigure(c, weight=1, uniform="days")
+            for r in {int(lab.grid_info()["row"]) for lab in labels}:
+                master.rowconfigure(r, weight=1)
+            for lab in labels:
+                lab.grid_configure(sticky="nsew")
+        except Exception:
+            pass
+        self.bind("<Configure>", self._on_resize, add="+")
+
+    def _on_resize(self, event):
+        if event.widget is not self or abs(event.width - self._last_w) < 8:
+            return
+        self._last_w = event.width
+        if self._resize_job is not None:
+            self.after_cancel(self._resize_job)
+        self._resize_job = self.after(60, self._redraw_after_resize)
+
+    def _redraw_after_resize(self):
+        self._resize_job = None
+        try:
+            self._display_calendar()
+        except Exception:
+            pass
+
+    def _title_chars(self):
+        width = self.winfo_width()
+        if width < 50:
+            return TITLE_CHARS
+        font = self._title_font_obj() or tkfont.nametofont("TkDefaultFont")
+        px = font.measure("가") or 12
+        return max(3, min(16, int((width / 7 - 10) // px)))
+
     def swap_header(self):
         """연도(◀ 2026 ▶)는 왼쪽, 월(◀ 12월 ▶)은 오른쪽 끝으로 배치"""
         try:
@@ -350,6 +549,7 @@ class WeekendCalendar(Calendar):
             f_year.pack(side="left")
             f_month.pack(side="right")
             self._fit_month_width()
+            self._unbind_hover()
         except Exception:
             pass
 
@@ -382,7 +582,15 @@ class WeekendCalendar(Calendar):
         except Exception:
             pass
         try:
+            self._paint_titles()
+        except Exception:
+            pass
+        try:
             self._paint_other_marks()
+        except Exception:
+            pass
+        try:
+            self._apply_title_color()
         except Exception:
             pass
         try:
@@ -406,6 +614,7 @@ def make_calendar(parent):
     except Exception:
         cal = WeekendCalendar(parent, **kwargs)
     cal.swap_header()
+    cal.stretch_cells()
     return cal
 
 
@@ -414,13 +623,15 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("일정 기록 / 관리")
-        self.geometry("920x640")
+        self.geometry("1000x640")
         self.settings = load_settings()
         self.settings_win = None
         self.swatches = {}
         self._marked_day = None
         self.editing_id = None
         self.setup_check_style()
+        self.arrow_r = tk.PhotoImage(master=self, width=ARROW_W, height=ARROW_H)
+        self.arrow_l = tk.PhotoImage(master=self, width=ARROW_W, height=ARROW_H)
 
         body = ttk.Frame(self)
         body.pack(fill="both", expand=True)
@@ -433,6 +644,16 @@ class App(tk.Tk):
         right.pack(side="right", fill="both", padx=8, pady=8)
         ttk.Button(right, text="⚙ 설정", command=self.open_settings).pack(
             side="bottom", anchor="e")
+        self.right_panel = right
+        self.panel_visible = self.settings.get("panel_visible", True)
+        self.btn_panel = ttk.Button(body, image=self.arrow_r, style="Slim.TButton",
+                                    command=self.toggle_panel)
+        self.btn_panel.pack(side="right", fill="y", pady=8)
+        self.cal.pack_forget()
+        self.cal.pack(side="left", fill="both", expand=True, padx=8, pady=8)
+        if not self.panel_visible:
+            right.pack_forget()
+            self.btn_panel.configure(image=self.arrow_l)
 
         cols = ("time", "title", "memo", "state")
         self.tree = ttk.Treeview(right, columns=cols, show="headings", height=10)
@@ -457,6 +678,7 @@ class App(tk.Tk):
         self.var_alert = tk.BooleanVar(value=False)
         rows = (("제목", self.var_title), ("메모", self.var_memo),
                 ("시간(HH:MM)", self.var_time), ("알림(분 전)", self.var_remind))
+        form.columnconfigure(1, weight=1)
         self.entries = []
         for i, (label, var) in enumerate(rows):
             ttk.Label(form, text=label).grid(row=i, column=0, sticky="w", padx=4, pady=2)
@@ -468,7 +690,7 @@ class App(tk.Tk):
                                    width=29, height=12)
             else:
                 ent = ttk.Entry(form, textvariable=var, width=30)
-            ent.grid(row=i, column=1, padx=4, pady=2)
+            ent.grid(row=i, column=1, padx=4, pady=2, sticky="ew")
             self.entries.append(ent)
         self.ent_time, self.ent_remind = self.entries[2], self.entries[3]
         ttk.Checkbutton(form, text="알림 사용 (체크 시 시간 입력, 미래 일정만 알림)",
@@ -488,6 +710,12 @@ class App(tk.Tk):
                         style="V.TCheckbutton", variable=self.var_month_move,
                         command=self.on_toggle_month_move).pack(anchor="w", pady=(0, 4))
 
+        self.var_show_titles = tk.BooleanVar(value=self.settings.get("show_titles", True))
+        self.cal.show_titles = self.var_show_titles.get()
+        ttk.Checkbutton(right, text="제목 표시", style="V.TCheckbutton",
+                        variable=self.var_show_titles,
+                        command=self.on_toggle_titles).pack(anchor="w", pady=(0, 4))
+
         name = self.settings.get("theme", DEFAULT_THEME)
         self.apply_theme(name if name in THEMES else DEFAULT_THEME, save=False)
         self.on_toggle_alert()
@@ -503,6 +731,7 @@ class App(tk.Tk):
 
         st = ttk.Style(self)
         self.draw_checks()
+        self.draw_arrows()
         self.configure(bg=T["bg"])
         st.configure(".", background=T["bg"], foreground=T["fg"],
                      fieldbackground=T["field"], bordercolor=T["border"],
@@ -514,6 +743,10 @@ class App(tk.Tk):
         st.configure("TButton", background=T["header"], foreground=T["fg"],
                      bordercolor=T["border"], padding=4)
         st.map("TButton", background=[("active", T["accent"])],
+               foreground=[("active", T["accent_fg"])])
+        st.configure("Slim.TButton", background=T["header"], foreground=T["fg"],
+                     bordercolor=T["border"], padding=(2, 0), width=0)
+        st.map("Slim.TButton", background=[("active", T["accent"])],
                foreground=[("active", T["accent_fg"])])
         st.configure("TEntry", fieldbackground=T["field"], foreground=T["fg"],
                      insertcolor=T["fg"])
@@ -568,6 +801,10 @@ class App(tk.Tk):
                 bordercolor=T["border"])
         except Exception:
             pass
+        self.cal.title_size = self.settings.get("title_size")
+        self.cal.title_gap = self.settings.get("title_gap", TITLE_GAP)
+        self.cal.num_align = self.settings.get("num_align", "center")
+        self.cal.title_align = self.settings.get("title_align", "center")
         self.cal.color_headers()
         sun_fg = T["mark_fg"] if T["event_custom"] else T["sun"]
         sat_fg = T["mark_fg"] if T["event_custom"] else T["sat"]
@@ -608,6 +845,17 @@ class App(tk.Tk):
         except tk.TclError:
             pass
 
+    def draw_arrows(self):
+        """접기/펴기 화살표를 같은 크기의 삼각형 이미지로 그림"""
+        w, h = ARROW_W, ARROW_H
+        c = (h - 1) / 2
+        for img, right in ((self.arrow_r, True), (self.arrow_l, False)):
+            img.blank()
+            for y in range(h):
+                span = max(1, round(w * (1 - abs(y - c) / (c + 0.5))))
+                box = (0, y, span, y + 1) if right else (w - span, y, w, y + 1)
+                img.put(T["fg"], to=box)
+
     def draw_checks(self):
         n = CHK_SIZE
         for img, checked in ((self.chk_off, False), (self.chk_on, True)):
@@ -626,6 +874,9 @@ class App(tk.Tk):
         T["today_fg"] = contrast(T["today"])
         T["sel_bg"] = c.get("selected") or T["accent"]
         T["sel_fg"] = contrast(T["sel_bg"]) if c.get("selected") else T["accent_fg"]
+        T["num_bg"] = c.get("daynum") or NUM_DEFAULT.get(name, "#bbdefb")
+        T["num_fg"] = contrast(T["num_bg"])
+        T["title_fg"] = c.get("title") or ""
         T["event_custom"] = bool(c.get("event"))
         if c.get("event"):
             T["mark_bg"] = c["event"]
@@ -633,7 +884,8 @@ class App(tk.Tk):
 
     def current_color(self, key):
         return {"event": T["mark_bg"], "today": T["today"],
-                "selected": T["sel_bg"]}[key]
+                "selected": T["sel_bg"], "daynum": T["num_bg"],
+                "title": T["title_fg"] or T["fg"]}[key]
 
     def refresh_swatches(self):
         for key, sw in self.swatches.items():
@@ -652,8 +904,28 @@ class App(tk.Tk):
         save_settings(self.settings)
         self.apply_theme(self.theme_name, save=False)
 
+    def on_align(self, key, var):
+        self.settings[key] = ALIGN_KEY.get(var.get(), "center")
+        save_settings(self.settings)
+        self.apply_theme(self.theme_name, save=False)
+
+    def on_title_size(self):
+        v = self.var_title_size.get()
+        self.settings["title_size"] = int(v) if v.isdigit() else None
+        save_settings(self.settings)
+        self.apply_theme(self.theme_name, save=False)
+
+    def on_title_gap(self):
+        self.settings["title_gap"] = int(self.var_title_gap.get())
+        save_settings(self.settings)
+        self.apply_theme(self.theme_name, save=False)
+
     def reset_colors(self):
         self.settings.pop("colors", None)
+        self.settings.pop("title_gap", None)
+        self.var_title_gap.set(str(TITLE_GAP))
+        self.settings.pop("title_size", None)
+        self.var_title_size.set("기본")
         save_settings(self.settings)
         self.apply_theme(self.theme_name, save=False)
 
@@ -664,7 +936,7 @@ class App(tk.Tk):
             return
         win = tk.Toplevel(self)
         win.title("설정")
-        win.geometry("400x420")
+        win.geometry("420x560")
         win.configure(bg=T["bg"])
         win.transient(self)
         self.settings_win = win
@@ -694,15 +966,50 @@ class App(tk.Tk):
         for key, label in COLOR_ITEMS:
             row = ttk.Frame(tab_color)
             row.pack(fill="x", pady=4)
-            ttk.Label(row, text=label, width=20).pack(side="left")
+            ttk.Label(row, text=label, width=24).pack(side="left")
             sw = tk.Label(row, width=6, relief="solid", bd=1)
             sw.pack(side="left", padx=6)
             self.swatches[key] = sw
             ttk.Button(row, text="변경",
                        command=lambda k=key: self.pick_color(k)).pack(side="left")
-        ttk.Button(tab_color, text="기본색으로 되돌리기",
+        size_row = ttk.Frame(tab_color)
+        size_row.pack(fill="x", pady=4)
+        ttk.Label(size_row, text="달력 칸 제목 글자 크기", width=24).pack(side="left")
+        self.var_title_size = tk.StringVar(
+            value=str(self.settings.get("title_size") or "기본"))
+        size_cb = ttk.Combobox(size_row, textvariable=self.var_title_size, width=6,
+                               state="readonly",
+                               values=["기본"] + [str(v) for v in range(7, 15)])
+        size_cb.pack(side="left", padx=6)
+        size_cb.bind("<<ComboboxSelected>>", lambda e: self.on_title_size())
+        gap_row = ttk.Frame(tab_color)
+        gap_row.pack(fill="x", pady=4)
+        ttk.Label(gap_row, text="날짜와 제목 사이 간격(px)", width=24).pack(side="left")
+        self.var_title_gap = tk.StringVar(
+            value=str(self.settings.get("title_gap", TITLE_GAP)))
+        gap_cb = ttk.Combobox(gap_row, textvariable=self.var_title_gap, width=6,
+                              state="readonly",
+                              values=["0", "2", "4", "6", "8", "10", "12", "16", "20", "24"])
+        gap_cb.pack(side="left", padx=6)
+        gap_cb.bind("<<ComboboxSelected>>", lambda e: self.on_title_gap())
+        ttk.Button(tab_color, text="기본값으로 되돌리기",
                    command=self.reset_colors).pack(anchor="w", pady=(12, 0))
         self.refresh_swatches()
+
+        tab_cal = ttk.Frame(nb, padding=12)
+        nb.add(tab_cal, text="달력 설정")
+        ttk.Label(tab_cal, text="날짜 칸 글자 정렬 (선택 즉시 적용·저장)").pack(
+            anchor="w", pady=(0, 8))
+        for key, label in (("num_align", "날짜 숫자 정렬"), ("title_align", "제목 정렬")):
+            row = ttk.Frame(tab_cal)
+            row.pack(fill="x", pady=4)
+            ttk.Label(row, text=label, width=16).pack(side="left")
+            var = tk.StringVar(value=ALIGN_KO.get(self.settings.get(key, "center"), "가운데"))
+            cb = ttk.Combobox(row, textvariable=var, width=8, state="readonly",
+                              values=list(ALIGN_KO.values()))
+            cb.pack(side="left", padx=6)
+            cb.bind("<<ComboboxSelected>>",
+                    lambda e, k=key, v=var: self.on_align(k, v))
 
         tab_info = ttk.Frame(nb, padding=12)
         nb.add(tab_info, text="정보")
@@ -720,7 +1027,9 @@ class App(tk.Tk):
         today = dt.date.today()
         has_today = False
         marks = {}
+        titles = {}
         self.cal.marks = marks
+        self.cal.titles = titles
         for r in all_events():
             d = dt.datetime.strptime(r["event_dt"], FMT).date()
             wd = d.weekday()
@@ -730,6 +1039,7 @@ class App(tk.Tk):
             else:
                 tag = "has_sat" if wd == 5 else "has_sun" if wd == 6 else "has"
             marks[d] = tag
+            titles.setdefault(d, []).append(r["title"])
             self.cal.calevent_create(d, r["title"], tag)
         marks[today] = "today"
         if not has_today:
@@ -775,6 +1085,28 @@ class App(tk.Tk):
     def time_label(r):
         t = r["event_dt"][11:]
         return "" if (not r["alert"] and t == "00:00") else t
+
+    def toggle_panel(self):
+        """오른쪽 일정 등록 패널을 접거나 펴면 달력이 함께 넓어지거나 좁아짐"""
+        self.panel_visible = not self.panel_visible
+        if self.panel_visible:
+            self.right_panel.pack(side="right", fill="both", padx=8, pady=8,
+                                  before=self.btn_panel)
+            self.btn_panel.configure(image=self.arrow_r)
+        else:
+            self.right_panel.pack_forget()
+            self.btn_panel.configure(image=self.arrow_l)
+        self.settings["panel_visible"] = self.panel_visible
+        save_settings(self.settings)
+
+    def on_toggle_titles(self):
+        self.cal.show_titles = self.var_show_titles.get()
+        self.settings["show_titles"] = self.var_show_titles.get()
+        save_settings(self.settings)
+        try:
+            self.cal._display_calendar()
+        except Exception:
+            pass
 
     def on_toggle_month_move(self):
         self.cal.allow_month_move = self.var_month_move.get()
