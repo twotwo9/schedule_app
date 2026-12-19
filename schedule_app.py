@@ -856,7 +856,7 @@ class App(tk.Tk):
 
         self.cal = make_calendar(body)
         self.cal.pack(side="left", fill="both", expand=True, padx=8, pady=8)
-        self.cal.bind("<<CalendarSelected>>", lambda e: self.refresh_list())
+        self.cal.bind("<<CalendarSelected>>", self.on_cal_selected)
 
         right = ttk.Frame(body)
         right.pack(side="right", fill="both", padx=8, pady=8)
@@ -908,18 +908,24 @@ class App(tk.Tk):
         rows = (("제목", self.var_title), ("메모", self.var_memo),
                 ("시간(HH:MM)", self.var_time), ("알림(분 전)", self.var_remind))
         form.columnconfigure(1, weight=1)
+        form.columnconfigure(3, weight=1)
         self.entries = []
         for i, (label, var) in enumerate(rows):
-            ttk.Label(form, text=label).grid(row=i, column=0, sticky="w", padx=4, pady=2)
+            if label.startswith("알림"):
+                row, lcol, ecol, span = 2, 2, 3, 1      # 시간 오른쪽
+            else:
+                row, lcol, ecol, span = min(i, 2), 0, 1, (3 if i < 2 else 1)
+            ttk.Label(form, text=label).grid(row=row, column=lcol, sticky="w",
+                                             padx=4, pady=2)
             if label.startswith("시간"):
                 ent = ttk.Combobox(form, textvariable=var, values=TIME_VALUES,
-                                   width=29, height=12)
+                                   width=9, height=12)
             elif label.startswith("알림"):
                 ent = ttk.Combobox(form, textvariable=var, values=REMIND_VALUES,
-                                   width=29, height=12)
+                                   width=7, height=12)
             else:
                 ent = ttk.Entry(form, textvariable=var, width=30)
-            ent.grid(row=i, column=1, padx=4, pady=2, sticky="ew")
+            ent.grid(row=row, column=ecol, columnspan=span, padx=4, pady=2, sticky="ew")
             if label in ("제목", "메모"):
                 ent.bind("<FocusIn>", lambda e: self.after(40, lambda: set_hangul_mode(self)))
             self.entries.append(ent)
@@ -929,9 +935,9 @@ class App(tk.Tk):
                 self.entries[idx].bind(key, lambda e, i=idx: self.on_field_enter(i))
         ttk.Checkbutton(form, text="알림 사용 (체크 시 시간 입력, 미래 일정만 알림)",
                         style="V.TCheckbutton", variable=self.var_alert,
-                        command=self.on_toggle_alert).grid(row=4, column=0, columnspan=2)
+                        command=self.on_toggle_alert).grid(row=3, column=0, columnspan=4)
         btns = ttk.Frame(form)
-        btns.grid(row=5, column=0, columnspan=2, pady=6)
+        btns.grid(row=4, column=0, columnspan=4, pady=6)
         self.btn_add = ttk.Button(btns, text="등록", command=self.on_add)
         self.btn_add.pack(side="left", padx=2)
         self.btn_cancel = ttk.Button(btns, text="수정 취소", command=self.end_edit)
@@ -940,9 +946,8 @@ class App(tk.Tk):
             value=self.settings.get("month_move",
                                     self.settings.get("next_month_move", True)))
         self.cal.allow_month_move = self.var_month_move.get()
-        ttk.Checkbutton(right, text="월 이동 (이전/다음 달 날짜 클릭 시 해당 월로 이동)",
-                        style="V.TCheckbutton", variable=self.var_month_move,
-                        command=self.on_toggle_month_move).pack(anchor="w", pady=(0, 4))
+        self.var_topmost = tk.BooleanVar(value=self.settings.get("main_topmost", False))
+        self.var_lock_size = tk.BooleanVar(value=self.settings.get("main_lock_size", False))
 
         self.var_show_titles = tk.BooleanVar(value=self.settings.get("show_titles", True))
         self.cal.show_titles = self.var_show_titles.get()
@@ -955,6 +960,10 @@ class App(tk.Tk):
         ttk.Checkbutton(right, text="날짜 세로 간격 유지", style="V.TCheckbutton",
                         variable=self.var_fixed_h,
                         command=self.on_toggle_fixed_h).pack(anchor="w", pady=(0, 4))
+
+        ttk.Checkbutton(right, text="항상 맨 위에 고정", style="V.TCheckbutton",
+                        variable=self.var_topmost,
+                        command=self.on_toggle_fix).pack(anchor="w", pady=(0, 4))
 
         self.var_frozen = tk.BooleanVar(value=self.settings.get("frozen", False))
         frz = ttk.Frame(right)
@@ -971,6 +980,8 @@ class App(tk.Tk):
         self.refresh_list()
         self.after(1000, self.poll_popups)
         self.bind_all("<Button-1>", self.on_global_click, add="+")
+        self.bind_all("<Double-Button-1>", self.on_global_double, add="+")
+        self.bind_all("<Button-1>", self.on_day_click, add="+")
         self.apply_window_fix()
         self.after(300, self.apply_freeze)
 
@@ -1376,13 +1387,12 @@ class App(tk.Tk):
                 tk.Label(row, bg=th[key], width=2, relief="solid", bd=1).pack(
                     side="right", padx=1)
 
+        ttk.Checkbutton(tab_view, text="월 이동 (이전/다음 달 날짜 클릭 시 해당 월로 이동)",
+                        style="V.TCheckbutton", variable=self.var_month_move,
+                        command=self.on_toggle_month_move).pack(anchor="w", pady=(14, 0))
+
         box_fix = ttk.LabelFrame(tab_view, text="메인 화면 고정", padding=8)
         box_fix.pack(fill="x", pady=(14, 0))
-        self.var_topmost = tk.BooleanVar(value=self.settings.get("main_topmost", False))
-        self.var_lock_size = tk.BooleanVar(value=self.settings.get("main_lock_size", False))
-        ttk.Checkbutton(box_fix, text="항상 맨 위에 고정 (다른 창에 가려지지 않음)",
-                        style="V.TCheckbutton", variable=self.var_topmost,
-                        command=self.on_toggle_fix).pack(anchor="w", pady=2)
         ttk.Checkbutton(box_fix, text="창 크기 고정 (마우스로 크기 조절 금지)",
                         style="V.TCheckbutton", variable=self.var_lock_size,
                         command=self.on_toggle_fix).pack(anchor="w", pady=2)
@@ -1668,6 +1678,40 @@ class App(tk.Tk):
             return
         self.tree.selection_remove(*self.tree.selection())
         self.cal.clear_selection()
+        try:
+            if self.focus_get() in self.entries:
+                self.focus_set()          # 입력칸 커서 제거
+        except (KeyError, tk.TclError):
+            pass
+
+    def on_day_click(self, event):
+        """달력 날짜를 한 번 클릭하면 입력칸 커서 제거 (더블클릭은 제목으로 이동)"""
+        try:
+            w = event.widget
+            if w.winfo_toplevel() is not self:
+                return
+            for week in self.cal._calendar:
+                for lab in week:
+                    if w is lab or w.master is lab:
+                        if self.focus_get() in self.entries:
+                            self.focus_set()
+                        return
+        except Exception:
+            return
+
+    def on_global_double(self, event):
+        """달력 날짜를 더블클릭하면 제목 입력칸으로 커서 이동"""
+        try:
+            w = event.widget
+            if w.winfo_toplevel() is not self:
+                return
+            for week in self.cal._calendar:
+                for lab in week:
+                    if w is lab or w.master is lab:
+                        self.focus_title_end()
+                        return
+        except Exception:
+            return
 
     def on_field_enter(self, idx):
         """엔터: 제목 → 메모 → 시간 → 알림 순으로 이동 (잠긴 칸은 건너뜀)"""
@@ -1739,6 +1783,16 @@ class App(tk.Tk):
                 pass
         go()
         self.after_idle(go)
+
+    def on_cal_selected(self, event=None):
+        """수정 중 다른 날짜를 선택하면 수정을 취소하고 입력칸을 초기화"""
+        if getattr(self, "editing_id", None) is not None:
+            self.end_edit()
+            self.var_time.set("09:00")
+            self.var_remind.set("10")
+            self.var_alert.set(False)
+            self.on_toggle_alert()
+        self.refresh_list()
 
     def end_edit(self):
         self.editing_id = None
