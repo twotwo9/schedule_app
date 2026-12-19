@@ -3,7 +3,8 @@
   "colors": {
     "today": "#808080",
     "selected": "#c0c0c0",
-    "event": "#408080"
+    "event": "#408080",
+    "title": "#d1d1d1"
   },
   "next_month_move": true,
   "month_move": false,

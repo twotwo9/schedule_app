@@ -78,6 +78,41 @@ COLOR_ITEMS = (("event", "일정이 있는 날"),
                ("selected", "선택한 날짜 (등록 위치)"))
 
 
+def set_hangul_mode():
+    """제목/메모 입력칸에 포커스가 오면 한글 입력 모드로 전환 (Windows 전용)"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32, imm32 = ctypes.windll.user32, ctypes.windll.imm32
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        imm32.ImmGetContext.argtypes = [wintypes.HWND]
+        imm32.ImmGetContext.restype = wintypes.HANDLE
+        imm32.ImmReleaseContext.argtypes = [wintypes.HWND, wintypes.HANDLE]
+        imm32.ImmSetOpenStatus.argtypes = [wintypes.HANDLE, wintypes.BOOL]
+        imm32.ImmGetConversionStatus.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD)]
+        imm32.ImmSetConversionStatus.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return
+        himc = imm32.ImmGetContext(hwnd)
+        if not himc:
+            return
+        try:
+            imm32.ImmSetOpenStatus(himc, True)
+            conv, sent = wintypes.DWORD(), wintypes.DWORD()
+            if imm32.ImmGetConversionStatus(himc, ctypes.byref(conv), ctypes.byref(sent)):
+                # IME_CMODE_LANGUAGE(0x3) 비트를 지우고 IME_CMODE_NATIVE(0x1) 설정
+                imm32.ImmSetConversionStatus(himc, (conv.value & ~0x3) | 0x1, sent.value)
+        finally:
+            imm32.ImmReleaseContext(hwnd, himc)
+    except Exception:
+        pass
+
+
 def lunar_text(date_str):
     """'YYYY-MM-DD'(양력) -> '음력 YYYY-MM-DD' (윤달은 '윤' 표시)"""
     if _LUNAR is None:
@@ -691,6 +726,8 @@ class App(tk.Tk):
             else:
                 ent = ttk.Entry(form, textvariable=var, width=30)
             ent.grid(row=i, column=1, padx=4, pady=2, sticky="ew")
+            if label in ("제목", "메모"):
+                ent.bind("<FocusIn>", lambda e: self.after(40, set_hangul_mode))
             self.entries.append(ent)
         self.ent_time, self.ent_remind = self.entries[2], self.entries[3]
         ttk.Checkbutton(form, text="알림 사용 (체크 시 시간 입력, 미래 일정만 알림)",
@@ -904,6 +941,11 @@ class App(tk.Tk):
         save_settings(self.settings)
         self.apply_theme(self.theme_name, save=False)
 
+    def clear_title_color(self):
+        self.settings.get("colors", {}).pop("title", None)
+        save_settings(self.settings)
+        self.apply_theme(self.theme_name, save=False)
+
     def on_align(self, key, var):
         self.settings[key] = ALIGN_KEY.get(var.get(), "center")
         save_settings(self.settings)
@@ -924,6 +966,9 @@ class App(tk.Tk):
         self.settings.pop("colors", None)
         self.settings.pop("title_gap", None)
         self.var_title_gap.set(str(TITLE_GAP))
+        for key, var in self.var_align.items():
+            self.settings.pop(key, None)
+            var.set(ALIGN_KO["center"])
         self.settings.pop("title_size", None)
         self.var_title_size.set("기본")
         save_settings(self.settings)
@@ -936,7 +981,7 @@ class App(tk.Tk):
             return
         win = tk.Toplevel(self)
         win.title("설정")
-        win.geometry("420x560")
+        win.geometry("460x600")
         win.configure(bg=T["bg"])
         win.transient(self)
         self.settings_win = win
@@ -958,58 +1003,75 @@ class App(tk.Tk):
                 tk.Label(row, bg=th[key], width=2, relief="solid", bd=1).pack(
                     side="right", padx=1)
 
-        tab_color = ttk.Frame(nb, padding=12)
-        nb.add(tab_color, text="색상 설정")
-        ttk.Label(tab_color, text="달력 표시 색상 (변경 즉시 적용·저장)").pack(
-            anchor="w", pady=(0, 8))
+        tab_cal = ttk.Frame(nb, padding=12)
+        nb.add(tab_cal, text="달력 설정")
+
+        box_color = ttk.LabelFrame(tab_cal, text="색상 (변경 즉시 적용·저장)", padding=8)
+        box_color.pack(fill="x")
         self.swatches = {}
         for key, label in COLOR_ITEMS:
-            row = ttk.Frame(tab_color)
-            row.pack(fill="x", pady=4)
+            if key == "title":
+                continue
+            row = ttk.Frame(box_color)
+            row.pack(fill="x", pady=3)
             ttk.Label(row, text=label, width=24).pack(side="left")
             sw = tk.Label(row, width=6, relief="solid", bd=1)
             sw.pack(side="left", padx=6)
             self.swatches[key] = sw
             ttk.Button(row, text="변경",
                        command=lambda k=key: self.pick_color(k)).pack(side="left")
-        size_row = ttk.Frame(tab_color)
-        size_row.pack(fill="x", pady=4)
+
+        box_title = ttk.LabelFrame(tab_cal, text="제목 표시", padding=8)
+        box_title.pack(fill="x", pady=(10, 0))
+        trow = ttk.Frame(box_title)
+        trow.pack(fill="x", pady=3)
+        ttk.Label(trow, text="달력 칸 제목 글자색", width=24).pack(side="left")
+        tsw = tk.Label(trow, width=6, relief="solid", bd=1)
+        tsw.pack(side="left", padx=6)
+        self.swatches["title"] = tsw
+        ttk.Button(trow, text="변경",
+                   command=lambda: self.pick_color("title")).pack(side="left")
+        ttk.Button(trow, text="기본", width=5,
+                   command=self.clear_title_color).pack(side="left", padx=(4, 0))
+        size_row = ttk.Frame(box_title)
+        size_row.pack(fill="x", pady=3)
         ttk.Label(size_row, text="달력 칸 제목 글자 크기", width=24).pack(side="left")
         self.var_title_size = tk.StringVar(
             value=str(self.settings.get("title_size") or "기본"))
-        size_cb = ttk.Combobox(size_row, textvariable=self.var_title_size, width=6,
+        size_cb = ttk.Combobox(size_row, textvariable=self.var_title_size, width=8,
                                state="readonly",
                                values=["기본"] + [str(v) for v in range(7, 15)])
         size_cb.pack(side="left", padx=6)
         size_cb.bind("<<ComboboxSelected>>", lambda e: self.on_title_size())
-        gap_row = ttk.Frame(tab_color)
-        gap_row.pack(fill="x", pady=4)
+        gap_row = ttk.Frame(box_title)
+        gap_row.pack(fill="x", pady=3)
         ttk.Label(gap_row, text="날짜와 제목 사이 간격(px)", width=24).pack(side="left")
         self.var_title_gap = tk.StringVar(
             value=str(self.settings.get("title_gap", TITLE_GAP)))
-        gap_cb = ttk.Combobox(gap_row, textvariable=self.var_title_gap, width=6,
+        gap_cb = ttk.Combobox(gap_row, textvariable=self.var_title_gap, width=8,
                               state="readonly",
                               values=["0", "2", "4", "6", "8", "10", "12", "16", "20", "24"])
         gap_cb.pack(side="left", padx=6)
         gap_cb.bind("<<ComboboxSelected>>", lambda e: self.on_title_gap())
-        ttk.Button(tab_color, text="기본값으로 되돌리기",
-                   command=self.reset_colors).pack(anchor="w", pady=(12, 0))
-        self.refresh_swatches()
 
-        tab_cal = ttk.Frame(nb, padding=12)
-        nb.add(tab_cal, text="달력 설정")
-        ttk.Label(tab_cal, text="날짜 칸 글자 정렬 (선택 즉시 적용·저장)").pack(
-            anchor="w", pady=(0, 8))
+        box_align = ttk.LabelFrame(tab_cal, text="글자 정렬", padding=8)
+        box_align.pack(fill="x", pady=(10, 0))
+        self.var_align = {}
         for key, label in (("num_align", "날짜 숫자 정렬"), ("title_align", "제목 정렬")):
-            row = ttk.Frame(tab_cal)
-            row.pack(fill="x", pady=4)
-            ttk.Label(row, text=label, width=16).pack(side="left")
+            row = ttk.Frame(box_align)
+            row.pack(fill="x", pady=3)
+            ttk.Label(row, text=label, width=24).pack(side="left")
             var = tk.StringVar(value=ALIGN_KO.get(self.settings.get(key, "center"), "가운데"))
+            self.var_align[key] = var
             cb = ttk.Combobox(row, textvariable=var, width=8, state="readonly",
                               values=list(ALIGN_KO.values()))
             cb.pack(side="left", padx=6)
             cb.bind("<<ComboboxSelected>>",
                     lambda e, k=key, v=var: self.on_align(k, v))
+
+        ttk.Button(tab_cal, text="기본값으로 되돌리기",
+                   command=self.reset_colors).pack(anchor="w", pady=(12, 0))
+        self.refresh_swatches()
 
         tab_info = ttk.Frame(nb, padding=12)
         nb.add(tab_info, text="정보")
