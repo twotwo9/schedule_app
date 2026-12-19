@@ -15,5 +15,7 @@
   "title_align": "left",
   "fixed_height": true,
   "titlebar_bg": "#404040",
-  "titlebar_fg": "#d5d5d5"
+  "titlebar_fg": "#d5d5d5",
+  "main_topmost": true,
+  "main_lock_size": true
 }

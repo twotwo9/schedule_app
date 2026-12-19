@@ -104,6 +104,37 @@ def set_titlebar_color(win, bg=None, fg=None):
         pass
 
 
+def set_frame_locked(win, locked):
+    """크기 조절 테두리/최대화 버튼 스타일 제거(고정) 또는 복원 (Windows 전용).
+    테두리가 없어지므로 가장자리에 크기 조절 화살표 커서가 나타나지 않음"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        user32.GetParent.argtypes = [wintypes.HWND]
+        user32.GetParent.restype = wintypes.HWND
+        get = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+        setl = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+        get.argtypes = [wintypes.HWND, ctypes.c_int]
+        get.restype = ctypes.c_ssize_t
+        setl.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+        setl.restype = ctypes.c_ssize_t
+        user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int,
+                                        ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                        wintypes.UINT]
+        hwnd = user32.GetParent(win.winfo_id()) or win.winfo_id()
+        style = get(hwnd, -16)                     # GWL_STYLE
+        mask = 0x00040000 | 0x00010000             # WS_THICKFRAME | WS_MAXIMIZEBOX
+        style = (style & ~mask) if locked else (style | mask)
+        setl(hwnd, -16, style)
+        # NOMOVE | NOSIZE | NOZORDER | NOACTIVATE | FRAMECHANGED
+        user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0004 | 0x0010 | 0x0020)
+    except Exception:
+        pass
+
+
 def set_hangul_mode(root=None):
     """제목/메모 입력칸에 포커스가 오면 한글 모드로 전환하고,
     조합 중인 글자(IME 조합창)의 글꼴을 입력칸 글꼴 크기에 맞춤 (Windows 전용)"""
@@ -331,6 +362,7 @@ class WeekendCalendar(Calendar):
     show_titles = True
     fixed_height = False
     sel_hidden = False
+    suspend_resize = False
     titles = {}
     title_size = None
     num_align = "center"
@@ -650,7 +682,7 @@ class WeekendCalendar(Calendar):
         self.bind("<Configure>", self._on_resize, add="+")
 
     def _on_resize(self, event):
-        if event.widget is not self:
+        if event.widget is not self or self.suspend_resize:
             return
         dw = abs(event.width - self._last_w) >= 8
         dh = self.fixed_height and abs(event.height - self._last_h) >= 8
@@ -793,11 +825,11 @@ class App(tk.Tk):
             right.pack_forget()
             self.btn_panel.configure(image=self.arrow_l)
 
-        cols = ("time", "title", "memo", "state")
+        cols = ("no", "time", "title", "memo")
         self.tree = ttk.Treeview(right, columns=cols, show="headings", height=10,
                                  selectmode="extended")
-        for col, text, w in (("time", "시간", 55), ("title", "제목", 130),
-                             ("memo", "메모", 170), ("state", "상태", 70)):
+        for col, text, w in (("no", "연번", 40), ("time", "시간", 55),
+                             ("title", "제목", 130), ("memo", "메모", 200)):
             self.tree.heading(col, text=text)
             self.tree.column(col, width=w, anchor="center")
         self.tree.pack(fill="x")
@@ -805,6 +837,8 @@ class App(tk.Tk):
                            for _ in range(len(cols) - 1)]
         self.tree_hlines = []
         self.tree.bind("<Double-1>", self.on_tree_double_click)
+        for key in ("<Return>", "<KP_Enter>"):
+            self.tree.bind(key, self.on_tree_enter)
         for ev in ("<Configure>", "<B1-Motion>", "<ButtonRelease-1>", "<MouseWheel>",
                    "<KeyRelease>"):
             self.tree.bind(ev, lambda e: self.after_idle(self.update_tree_lines), add="+")
@@ -842,6 +876,9 @@ class App(tk.Tk):
                 ent.bind("<FocusIn>", lambda e: self.after(40, lambda: set_hangul_mode(self)))
             self.entries.append(ent)
         self.ent_time, self.ent_remind = self.entries[2], self.entries[3]
+        for idx in (0, 1, 2):
+            for key in ("<Return>", "<KP_Enter>"):
+                self.entries[idx].bind(key, lambda e, i=idx: self.on_field_enter(i))
         ttk.Checkbutton(form, text="알림 사용 (체크 시 시간 입력, 미래 일정만 알림)",
                         style="V.TCheckbutton", variable=self.var_alert,
                         command=self.on_toggle_alert).grid(row=4, column=0, columnspan=2)
@@ -877,6 +914,7 @@ class App(tk.Tk):
         self.refresh_list()
         self.after(1000, self.poll_popups)
         self.bind_all("<Button-1>", self.on_global_click, add="+")
+        self.apply_window_fix()
 
     # ----- 테마 -----
     def apply_theme(self, name, save=True):
@@ -1068,6 +1106,56 @@ class App(tk.Tk):
         save_settings(self.settings)
         self.apply_theme(self.theme_name, save=False)
 
+    def apply_window_fix(self, force=True):
+        """변경된 항목만 적용 (이미 같은 상태면 건드리지 않아 깜박임 방지)"""
+        topmost = bool(self.settings.get("main_topmost", False))
+        lock = bool(self.settings.get("main_lock_size", False))
+        last = getattr(self, "_fix_state", (None, None))
+        try:
+            if force or last[0] != topmost:
+                if topmost != bool(self.attributes("-topmost")):
+                    self.attributes("-topmost", topmost)
+            if force or last[1] != lock:
+                if lock:
+                    self.update_idletasks()
+                    set_frame_locked(self, True)
+                    self.update_idletasks()
+                    w, h = self.winfo_width(), self.winfo_height()
+                    if w < 200 or h < 200:
+                        self.after(300, lambda: self.apply_window_fix(force=True))
+                    else:
+                        self.minsize(w, h)
+                        self.maxsize(w, h)
+                else:
+                    set_frame_locked(self, False)
+                    self.minsize(1, 1)
+                    self.maxsize(self.winfo_screenwidth() * 2, self.winfo_screenheight() * 2)
+        except tk.TclError:
+            pass
+        self._fix_state = (topmost, lock)
+        sw = self.settings_win
+        try:
+            if sw is not None and sw.winfo_exists():
+                sw.attributes("-topmost", topmost)
+                sw.lift()
+        except tk.TclError:
+            pass
+
+    def on_toggle_fix(self):
+        self.settings["main_topmost"] = self.var_topmost.get()
+        self.settings["main_lock_size"] = self.var_lock_size.get()
+        save_settings(self.settings)
+        self.cal.suspend_resize = True      # 창 속성 변경 중 달력 재그리기 중단
+        self.apply_window_fix(force=False)
+        self.after(300, self._end_fix_redraw)
+
+    def _end_fix_redraw(self):
+        self.cal.suspend_resize = False
+        w, h = self.cal.winfo_width(), self.cal.winfo_height()
+        if abs(w - self.cal._last_w) >= 8 or abs(h - self.cal._last_h) >= 8:
+            self.cal._last_w, self.cal._last_h = w, h
+            self.cal._redraw_after_resize()
+
     def caret_color(self):
         """입력칸 커서 색: 어두운 입력칸이면 약간 어두운 흰색, 밝은 입력칸이면 글자색"""
         try:
@@ -1181,6 +1269,17 @@ class App(tk.Tk):
                 tk.Label(row, bg=th[key], width=2, relief="solid", bd=1).pack(
                     side="right", padx=1)
 
+        box_fix = ttk.LabelFrame(tab_view, text="메인 화면 고정", padding=8)
+        box_fix.pack(fill="x", pady=(14, 0))
+        self.var_topmost = tk.BooleanVar(value=self.settings.get("main_topmost", False))
+        self.var_lock_size = tk.BooleanVar(value=self.settings.get("main_lock_size", False))
+        ttk.Checkbutton(box_fix, text="항상 맨 위에 고정 (다른 창에 가려지지 않음)",
+                        style="V.TCheckbutton", variable=self.var_topmost,
+                        command=self.on_toggle_fix).pack(anchor="w", pady=2)
+        ttk.Checkbutton(box_fix, text="창 크기 고정 (마우스로 크기 조절 금지)",
+                        style="V.TCheckbutton", variable=self.var_lock_size,
+                        command=self.on_toggle_fix).pack(anchor="w", pady=2)
+
         box_tb = ttk.LabelFrame(tab_view, text="창 제목 표시줄 색상 (Windows 11 이상)",
                                 padding=8)
         box_tb.pack(fill="x", pady=(14, 0))
@@ -1281,7 +1380,9 @@ class App(tk.Tk):
         ttk.Button(win, text="닫기", command=win.destroy).pack(pady=(0, 8))
 
         win.update_idletasks()
+        win.attributes("-topmost", bool(self.settings.get("main_topmost", False)))
         win.deiconify()
+        win.lift()
         set_titlebar_color(win, self.settings.get("titlebar_bg"),
                            self.settings.get("titlebar_fg"))
         win.update()
@@ -1320,19 +1421,9 @@ class App(tk.Tk):
         date_str = self.cal.get_date()
         self.form.configure(text=f"일정 추가 (양력 {date_str} / {lunar_text(date_str)})")
         self.tree.delete(*self.tree.get_children())
-        now = dt.datetime.now()
-        for r in events_on(self.cal.get_date()):
-            ev_dt = dt.datetime.strptime(r["event_dt"], FMT)
-            if not r["alert"]:
-                state = "기록"
-            elif r["notified"]:
-                state = "알림완료"
-            elif ev_dt <= now:
-                state = "기록"
-            else:
-                state = "알림대기"
+        for n, r in enumerate(events_on(self.cal.get_date()), 1):
             self.tree.insert("", "end", iid=str(r["id"]), values=(
-                self.time_label(r), r["title"], r["memo"] or "", state))
+                n, self.time_label(r), r["title"], r["memo"] or ""))
         self.after_idle(self.update_tree_lines)
 
     def on_toggle_alert(self):
@@ -1376,7 +1467,7 @@ class App(tk.Tk):
             pass
 
     def update_tree_lines(self):
-        """일정 목록 항목(시간/제목/메모/상태) 사이에 흐릿한 세로 구분선 표시"""
+        """일정 목록 항목(연번/시간/제목/메모) 사이에 흐릿한 세로 구분선 표시"""
         try:
             r1, g1, b1 = self.winfo_rgb(T["panel"])
             r2, g2, b2 = self.winfo_rgb(T["fg"])
@@ -1471,6 +1562,29 @@ class App(tk.Tk):
         self.tree.selection_remove(*self.tree.selection())
         self.cal.clear_selection()
 
+    def on_field_enter(self, idx):
+        """엔터: 제목 → 메모 → 시간 → 알림 순으로 이동 (잠긴 칸은 건너뜀)"""
+        for nxt in self.entries[idx + 1:]:
+            try:
+                if str(nxt.cget("state")) == "disabled":
+                    break
+                nxt.focus_set()
+                nxt.selection_clear()
+                nxt.icursor("end")
+            except tk.TclError:
+                pass
+            break
+        return "break"
+
+    def on_tree_enter(self, event):
+        """일정 목록에서 엔터: 선택(또는 커서가 놓인) 일정 수정"""
+        if not self.tree.selection():
+            cur = self.tree.focus()
+            if cur:
+                self.tree.selection_set(cur)
+        self.on_edit()
+        return "break"
+
     def on_tree_double_click(self, event):
         """일정 행을 더블클릭하면 '선택 일정 수정'과 같이 수정 모드로 전환"""
         if self.tree.identify_region(event.x, event.y) not in ("cell", "tree"):
@@ -1503,6 +1617,21 @@ class App(tk.Tk):
         self.on_toggle_alert()
         self.btn_add.configure(text="수정 저장")
         self.btn_cancel.pack(side="left", padx=2)
+        self.focus_title_end()
+
+    def focus_title_end(self):
+        """제목 입력칸으로 포커스를 옮기고 커서를 글 맨 끝에 둠"""
+        def go():
+            try:
+                ent = self.entries[0]
+                ent.focus_set()
+                ent.selection_clear()
+                ent.icursor("end")
+                ent.xview_moveto(1.0)
+            except Exception:
+                pass
+        go()
+        self.after_idle(go)
 
     def end_edit(self):
         self.editing_id = None
