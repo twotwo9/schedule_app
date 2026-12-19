@@ -971,8 +971,14 @@ class App(tk.Tk):
         ttk.Checkbutton(frz, text="화면 동결", style="V.TCheckbutton",
                         variable=self.var_frozen,
                         command=self.on_toggle_freeze).pack(side="left")
-        ttk.Button(frz, text="창 위치 저장", style="Slim.TButton",
-                   command=self.save_window_pos).pack(side="left", padx=8)
+        self.btn_save_pos = ttk.Button(frz, text="창 위치 저장", style="Slim.TButton",
+                                       command=self.save_window_pos)
+        self.btn_save_pos.pack(side="left", padx=8)
+        self.var_pos_lock = tk.BooleanVar(value=self.settings.get("pos_btn_lock", False))
+        ttk.Checkbutton(frz, text="비활성", style="V.TCheckbutton",
+                        variable=self.var_pos_lock,
+                        command=self.on_toggle_pos_lock).pack(side="left")
+        self.on_toggle_pos_lock(save=False)
 
         name = self.settings.get("theme", DEFAULT_THEME)
         self.apply_theme(name if name in THEMES else DEFAULT_THEME, save=False)
@@ -1239,15 +1245,25 @@ class App(tk.Tk):
         except (KeyError, ValueError, TypeError, tk.TclError):
             pass
 
+    def on_toggle_pos_lock(self, save=True):
+        locked = self.var_pos_lock.get()
+        self.btn_save_pos.configure(state="disabled" if locked else "normal")
+        if save:
+            self.settings["pos_btn_lock"] = locked
+            save_settings(self.settings)
+
     def save_window_pos(self):
         self.update_idletasks()
         if self.state() != "normal":
             return messagebox.showinfo("창 위치 저장", "창을 일반 크기로 돌린 뒤 저장하세요.")
+        if not messagebox.askyesno("창 위치 저장", "현재 창 위치와 크기를 저장할까요?\n"
+                                   "다음 실행부터 이 위치에서 시작합니다.",
+                                   parent=self):
+            return
         self.settings["win_geom"] = {"x": self.winfo_x(), "y": self.winfo_y(),
                                      "w": self.winfo_width(), "h": self.winfo_height()}
         save_settings(self.settings)
-        messagebox.showinfo("창 위치 저장", "현재 창 위치와 크기를 저장했습니다.\n"
-                            "다음 실행부터 이 위치에서 시작합니다.")
+        messagebox.showinfo("창 위치 저장", "저장했습니다.", parent=self)
 
     def apply_freeze(self):
         """화면 동결: 저장 위치로 이동한 뒤 이동/크기 조절/최대화를 막음"""
@@ -1387,10 +1403,6 @@ class App(tk.Tk):
                 tk.Label(row, bg=th[key], width=2, relief="solid", bd=1).pack(
                     side="right", padx=1)
 
-        ttk.Checkbutton(tab_view, text="월 이동 (이전/다음 달 날짜 클릭 시 해당 월로 이동)",
-                        style="V.TCheckbutton", variable=self.var_month_move,
-                        command=self.on_toggle_month_move).pack(anchor="w", pady=(14, 0))
-
         box_fix = ttk.LabelFrame(tab_view, text="메인 화면 고정", padding=8)
         box_fix.pack(fill="x", pady=(14, 0))
         ttk.Checkbutton(box_fix, text="창 크기 고정 (마우스로 크기 조절 금지)",
@@ -1415,6 +1427,12 @@ class App(tk.Tk):
                        command=lambda k=key: self.clear_titlebar(k)).pack(
                 side="left", padx=(4, 0))
         self.refresh_titlebar_swatches()
+
+        box_etc = ttk.LabelFrame(tab_view, text="기타", padding=8)
+        box_etc.pack(fill="x", pady=(14, 0))
+        ttk.Checkbutton(box_etc, text="월 이동 (이전/다음 달 날짜 클릭 시 해당 월로 이동)",
+                        style="V.TCheckbutton", variable=self.var_month_move,
+                        command=self.on_toggle_month_move).pack(anchor="w", pady=2)
 
         tab_cal = ttk.Frame(nb, padding=12)
         nb.add(tab_cal, text="달력 설정")
@@ -1708,10 +1726,114 @@ class App(tk.Tk):
             for week in self.cal._calendar:
                 for lab in week:
                     if w is lab or w.master is lab:
-                        self.focus_title_end()
+                        if self.panel_visible:
+                            self.focus_title_end()
+                        else:
+                            self.open_quick_add()
                         return
         except Exception:
             return
+
+    def open_quick_add(self):
+        """입력 패널이 닫힌 상태에서 날짜 더블클릭 시 간단 일정 추가창 표시"""
+        old = getattr(self, "quick_win", None)
+        if old is not None:
+            try:
+                old.destroy()
+            except tk.TclError:
+                pass
+        date_str = self.cal.get_date()
+        win = self.quick_win = tk.Toplevel(self)
+        win.title(f"일정 추가 ({date_str})")
+        win.transient(self)
+        win.resizable(False, False)
+        win.withdraw()
+        try:
+            if self.attributes("-topmost"):
+                win.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        v_title, v_memo = tk.StringVar(), tk.StringVar()
+        v_time, v_remind = tk.StringVar(value="09:00"), tk.StringVar(value="10")
+        v_alert = tk.BooleanVar(value=False)
+        f = ttk.Frame(win, padding=10)
+        f.pack(fill="both", expand=True)
+        f.columnconfigure(1, weight=1)
+        f.columnconfigure(3, weight=1)
+        ttk.Label(f, text="제목").grid(row=0, column=0, sticky="w", pady=2)
+        e_title = ttk.Entry(f, textvariable=v_title, width=34)
+        e_title.grid(row=0, column=1, columnspan=3, sticky="ew", padx=4, pady=2)
+        ttk.Label(f, text="메모").grid(row=1, column=0, sticky="w", pady=2)
+        e_memo = ttk.Entry(f, textvariable=v_memo, width=34)
+        e_memo.grid(row=1, column=1, columnspan=3, sticky="ew", padx=4, pady=2)
+        ttk.Label(f, text="시간").grid(row=2, column=0, sticky="w", pady=2)
+        c_time = ttk.Combobox(f, textvariable=v_time, values=TIME_VALUES,
+                              width=9, height=12, state="disabled")
+        c_time.grid(row=2, column=1, sticky="ew", padx=4, pady=2)
+        ttk.Label(f, text="알림(분 전)").grid(row=2, column=2, sticky="w", pady=2)
+        c_rem = ttk.Combobox(f, textvariable=v_remind, values=REMIND_VALUES,
+                             width=7, height=12, state="disabled")
+        c_rem.grid(row=2, column=3, sticky="ew", padx=4, pady=2)
+
+        def toggle():
+            st = "normal" if v_alert.get() else "disabled"
+            c_time.configure(state=st)
+            c_rem.configure(state=st)
+
+        ttk.Checkbutton(f, text="알림 사용", style="V.TCheckbutton",
+                        variable=v_alert, command=toggle).grid(
+            row=3, column=0, columnspan=4, pady=(4, 0))
+
+        def close(_e=None):
+            self.quick_win = None
+            win.destroy()
+
+        def submit(_e=None):
+            title = v_title.get().strip()
+            if not title:
+                messagebox.showwarning("입력 오류", "제목을 입력하세요.", parent=win)
+                return
+            use_alert = v_alert.get()
+            try:
+                t = v_time.get().strip() if use_alert else "00:00"
+                event_dt = dt.datetime.strptime(f"{date_str} {t}", FMT)
+                remind = int(v_remind.get() or 0) if use_alert else 0
+                if remind < 0:
+                    raise ValueError
+            except ValueError:
+                messagebox.showwarning(
+                    "입력 오류", "시간은 HH:MM, 알림은 0 이상의 정수로 입력하세요.",
+                    parent=win)
+                return
+            eid = add_event(title, event_dt, remind, v_memo.get().strip(), use_alert)
+            if use_alert:
+                schedule_event(eid, event_dt, remind)
+            close()
+            self.refresh_marks()
+            self.refresh_list()
+
+        bt = ttk.Frame(f)
+        bt.grid(row=4, column=0, columnspan=4, pady=(8, 0))
+        ttk.Button(bt, text="등록", command=submit).pack(side="left", padx=3)
+        ttk.Button(bt, text="닫기", command=close).pack(side="left", padx=3)
+        e_title.bind("<Return>", lambda e: e_memo.focus_set())
+        e_memo.bind("<Return>", lambda e: (c_time.focus_set() if v_alert.get() else submit()))
+        c_time.bind("<Return>", lambda e: c_rem.focus_set())
+        c_rem.bind("<Return>", submit)
+        win.bind("<Escape>", close)
+        win.protocol("WM_DELETE_WINDOW", close)
+        for e in (e_title, e_memo):
+            e.bind("<FocusIn>", lambda ev: win.after(40, lambda: set_hangul_mode(win)), add="+")
+
+        win.update_idletasks()
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        x = self.winfo_x() + (self.winfo_width() - w) // 2
+        y = self.winfo_y() + (self.winfo_height() - h) // 2
+        win.geometry(f"+{max(0, x)}+{max(0, y)}")
+        win.deiconify()
+        win.lift()
+        win.focus_force()
+        e_title.focus_set()
 
     def on_field_enter(self, idx):
         """엔터: 제목 → 메모 → 시간 → 알림 순으로 이동 (잠긴 칸은 건너뜀)"""

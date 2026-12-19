@@ -11,7 +11,7 @@
   "show_titles": true,
   "title_gap": 4,
   "title_size": 8,
-  "panel_visible": true,
+  "panel_visible": false,
   "title_align": "left",
   "fixed_height": true,
   "titlebar_bg": "#404040",
@@ -24,5 +24,6 @@
     "w": 1242,
     "h": 798
   },
-  "frozen": false
+  "frozen": true,
+  "pos_btn_lock": false
 }
