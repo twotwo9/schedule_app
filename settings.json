@@ -1,8 +1,8 @@
 {
   "theme": "블랙",
   "colors": {
-    "today": "#808080",
-    "selected": "#004000",
+    "today": "#666666",
+    "selected": "#003900",
     "event": "#003162",
     "title": "#d1d1d1"
   },
@@ -13,5 +13,7 @@
   "title_size": 8,
   "panel_visible": true,
   "title_align": "left",
-  "fixed_height": true
+  "fixed_height": true,
+  "titlebar_bg": "#404040",
+  "titlebar_fg": "#d5d5d5"
 }

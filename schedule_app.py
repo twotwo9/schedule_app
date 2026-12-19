@@ -78,6 +78,32 @@ COLOR_ITEMS = (("event", "일정이 있는 날"),
                ("selected", "선택한 날짜 (등록 위치)"))
 
 
+def set_titlebar_color(win, bg=None, fg=None):
+    """창 제목 표시줄 배경/글자색 지정 (Windows 11 빌드 22000 이상, 값이 없으면 시스템 기본)"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        win.update_idletasks()
+        user32, dwm = ctypes.windll.user32, ctypes.windll.dwmapi
+        user32.GetParent.argtypes = [wintypes.HWND]
+        user32.GetParent.restype = wintypes.HWND
+        dwm.DwmSetWindowAttribute.argtypes = [
+            wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        hwnd = user32.GetParent(win.winfo_id()) or win.winfo_id()
+
+        def colorref(h):
+            r, g, b = int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16)
+            return r | (g << 8) | (b << 16)
+
+        for attr, val in ((35, bg), (36, fg)):  # DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR
+            c = ctypes.c_uint(colorref(val) if val else 0xFFFFFFFF)
+            dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(c), ctypes.sizeof(c))
+    except Exception:
+        pass
+
+
 def set_hangul_mode(root=None):
     """제목/메모 입력칸에 포커스가 오면 한글 모드로 전환하고,
     조합 중인 글자(IME 조합창)의 글꼴을 입력칸 글꼴 크기에 맞춤 (Windows 전용)"""
@@ -304,6 +330,7 @@ class WeekendCalendar(Calendar):
     allow_month_move = True
     show_titles = True
     fixed_height = False
+    sel_hidden = False
     titles = {}
     title_size = None
     num_align = "center"
@@ -324,6 +351,16 @@ class WeekendCalendar(Calendar):
     marks = {}
     _other_label = None
     _other_saved = ("", "")
+
+    def _display_selection(self):
+        if self.sel_hidden:
+            return
+        super()._display_selection()
+
+    def clear_selection(self):
+        """달력의 선택 표시만 지움 (등록 대상 날짜는 내부적으로 유지)"""
+        self._remove_selection()
+        self.sel_hidden = True
 
     def _day_of(self, label):
         if label in self._titled:
@@ -385,7 +422,7 @@ class WeekendCalendar(Calendar):
         nlines = self._fixed_lines(badge_h, tl_h) if fixed else FIXED_LINES
         fixed_total = badge_h + self.title_gap + nlines * tl_h
         for week in self._calendar:
-            for label in week:
+            for col, label in enumerate(week):
                 try:
                     day = self._day_of(label)
                 except (ValueError, tk.TclError):
@@ -430,8 +467,10 @@ class WeekendCalendar(Calendar):
                                     font=tfont or self._f0,
                                     padding=(tx, badge_h + self.title_gap, tx, 0))
                     badge = self._get_badge(label)
+                    num_fg = (T["sun"] if col == 0 else T["sat"] if col == 6
+                              else T.get("num_fg", "#000000"))
                     badge.configure(text=str(day), bg=T.get("num_bg", "#bbdefb"),
-                                    fg=T.get("num_fg", "#000000"),
+                                    fg=num_fg,
                                     anchor=ANCHOR_MID[self.num_align],
                                     padx=0 if self.num_align == "center" else 4)
                     badge.place(x=0, y=0, relwidth=1)
@@ -489,7 +528,7 @@ class WeekendCalendar(Calendar):
     def _mark_colors(tag):
         if tag == "today":
             return T["today"], T["today_fg"]
-        if T.get("event_custom") or tag == "has":
+        if tag == "has":
             fg = T["mark_fg"]
         else:
             fg = T["sun"] if tag == "has_sun" else T["sat"]
@@ -565,6 +604,7 @@ class WeekendCalendar(Calendar):
     def _on_click(self, event):
         """월 이동 켜짐: 다른 달 날짜 클릭 시 그 달로 이동 / 꺼짐: 달은 그대로, 날짜만 선택"""
         label = event.widget
+        self.sel_hidden = False
         try:
             if "disabled" in label.state():
                 return
@@ -761,6 +801,14 @@ class App(tk.Tk):
             self.tree.heading(col, text=text)
             self.tree.column(col, width=w, anchor="center")
         self.tree.pack(fill="x")
+        self.tree_lines = [tk.Frame(self.tree, width=1, bd=0, highlightthickness=0)
+                           for _ in range(len(cols) - 1)]
+        self.tree_hlines = []
+        self.tree.bind("<Double-1>", self.on_tree_double_click)
+        for ev in ("<Configure>", "<B1-Motion>", "<ButtonRelease-1>", "<MouseWheel>",
+                   "<KeyRelease>"):
+            self.tree.bind(ev, lambda e: self.after_idle(self.update_tree_lines), add="+")
+        self.update_tree_lines()
         act = ttk.Frame(right)
         act.pack(fill="x", pady=4)
         ttk.Button(act, text="선택 일정 수정", command=self.on_edit).pack(
@@ -828,6 +876,7 @@ class App(tk.Tk):
         self.on_toggle_alert()
         self.refresh_list()
         self.after(1000, self.poll_popups)
+        self.bind_all("<Button-1>", self.on_global_click, add="+")
 
     # ----- 테마 -----
     def apply_theme(self, name, save=True):
@@ -890,6 +939,9 @@ class App(tk.Tk):
         st.map("Treeview", background=[("selected", T["accent"])],
                foreground=[("selected", T["accent_fg"])])
         st.configure("Treeview.Heading", background=T["header"], foreground=T["fg"])
+        if hasattr(self, "tree_lines"):
+            self.update_tree_lines()
+        self.after_idle(self.apply_titlebar)
         st.configure("TNotebook", background=T["bg"], bordercolor=T["border"])
         st.configure("TNotebook.Tab", background=T["header"], foreground=T["fg"],
                      padding=(10, 4))
@@ -913,8 +965,8 @@ class App(tk.Tk):
         self.cal.num_align = self.settings.get("num_align", "center")
         self.cal.title_align = self.settings.get("title_align", "center")
         self.cal.color_headers()
-        sun_fg = T["mark_fg"] if T["event_custom"] else T["sun"]
-        sat_fg = T["mark_fg"] if T["event_custom"] else T["sat"]
+        sun_fg = T["sun"]
+        sat_fg = T["sat"]
         self.cal.tag_config("has", background=T["mark_bg"], foreground=T["mark_fg"])
         self.cal.tag_config("has_sun", background=T["mark_bg"], foreground=sun_fg)
         self.cal.tag_config("has_sat", background=T["mark_bg"], foreground=sat_fg)
@@ -1011,6 +1063,40 @@ class App(tk.Tk):
         save_settings(self.settings)
         self.apply_theme(self.theme_name, save=False)
 
+    def apply_titlebar(self):
+        bg = self.settings.get("titlebar_bg")
+        fg = self.settings.get("titlebar_fg")
+        for w in (self, self.settings_win):
+            try:
+                if w is not None and w.winfo_exists():
+                    set_titlebar_color(w, bg, fg)
+            except tk.TclError:
+                pass
+
+    def refresh_titlebar_swatches(self):
+        for key, (sw, dflt) in getattr(self, "tb_swatches", {}).items():
+            try:
+                sw.configure(bg=self.settings.get(key) or dflt)
+            except tk.TclError:
+                pass
+
+    def pick_titlebar(self, key):
+        cur = self.settings.get(key) or self.tb_swatches[key][1]
+        _, hex_value = colorchooser.askcolor(
+            initialcolor=cur, parent=self.settings_win, title="색상 선택")
+        if not hex_value:
+            return
+        self.settings[key] = hex_value
+        save_settings(self.settings)
+        self.refresh_titlebar_swatches()
+        self.apply_titlebar()
+
+    def clear_titlebar(self, key):
+        self.settings.pop(key, None)
+        save_settings(self.settings)
+        self.refresh_titlebar_swatches()
+        self.apply_titlebar()
+
     def clear_title_color(self):
         self.settings.get("colors", {}).pop("title", None)
         save_settings(self.settings)
@@ -1072,6 +1158,26 @@ class App(tk.Tk):
             for key in ("bg", "panel", "accent", "sun", "sat"):
                 tk.Label(row, bg=th[key], width=2, relief="solid", bd=1).pack(
                     side="right", padx=1)
+
+        box_tb = ttk.LabelFrame(tab_view, text="창 제목 표시줄 색상 (Windows 11 이상)",
+                                padding=8)
+        box_tb.pack(fill="x", pady=(14, 0))
+        self.tb_swatches = {}
+        for key, label, dflt in (("titlebar_fg", "제목 표시줄 글자색", "#000000"),
+                                 ("titlebar_bg", "제목 표시줄 배경색", "#ffffff")):
+            row = ttk.Frame(box_tb)
+            row.pack(fill="x", pady=3)
+            ttk.Label(row, text=label, width=20).pack(side="left")
+            sw = tk.Label(row, width=6, relief="solid", bd=1)
+            sw.pack(side="left", padx=6)
+            self.tb_swatches[key] = (sw, dflt)
+            ttk.Button(row, text="변경",
+                       command=lambda k=key: self.pick_titlebar(k)).pack(side="left")
+            ttk.Button(row, text="기본", width=5,
+                       command=lambda k=key: self.clear_titlebar(k)).pack(
+                side="left", padx=(4, 0))
+        self.refresh_titlebar_swatches()
+        self.after(60, self.apply_titlebar)
 
         tab_cal = ttk.Frame(nb, padding=12)
         nb.add(tab_cal, text="달력 설정")
@@ -1199,6 +1305,7 @@ class App(tk.Tk):
                 state = "알림대기"
             self.tree.insert("", "end", iid=str(r["id"]), values=(
                 self.time_label(r), r["title"], r["memo"] or "", state))
+        self.after_idle(self.update_tree_lines)
 
     def on_toggle_alert(self):
         if self.var_alert.get():
@@ -1237,6 +1344,38 @@ class App(tk.Tk):
         save_settings(self.settings)
         try:
             self.cal._display_calendar()
+        except Exception:
+            pass
+
+    def update_tree_lines(self):
+        """일정 목록 항목(시간/제목/메모/상태) 사이에 흐릿한 세로 구분선 표시"""
+        try:
+            r1, g1, b1 = self.winfo_rgb(T["panel"])
+            r2, g2, b2 = self.winfo_rgb(T["fg"])
+            k = 0.18
+            color = "#%02x%02x%02x" % tuple(
+                int((a + (b - a) * k) / 257) for a, b in ((r1, r2), (g1, g2), (b1, b2)))
+            x = 0
+            for ln, col in zip(self.tree_lines, self.tree["columns"][:-1]):
+                x += int(self.tree.column(col, "width"))
+                ln.configure(bg=color)
+                ln.place(x=x - 1, y=0, relheight=1, width=1)
+                ln.lift()
+            ys = []
+            for it in self.tree.get_children():
+                bb = self.tree.bbox(it)
+                if bb:
+                    ys.append(bb[1] + bb[3] - 1)
+            while len(self.tree_hlines) < len(ys):
+                self.tree_hlines.append(
+                    tk.Frame(self.tree, height=1, bd=0, highlightthickness=0))
+            for i, ln in enumerate(self.tree_hlines):
+                if i < len(ys):
+                    ln.configure(bg=color)
+                    ln.place(x=0, y=ys[i], relwidth=1, height=1)
+                    ln.lift()
+                else:
+                    ln.place_forget()
         except Exception:
             pass
 
@@ -1285,6 +1424,35 @@ class App(tk.Tk):
         self.var_memo.set("")
         self.refresh_marks()
         self.refresh_list()
+
+    def on_global_click(self, event):
+        """프로그램의 빈 공간을 클릭하면 달력 날짜와 일정 목록의 선택을 모두 해제"""
+        try:
+            w = event.widget
+            if w.winfo_toplevel() is not self:
+                return
+            if w.winfo_class() not in ("Tk", "TFrame", "Frame", "TLabel", "TLabelframe"):
+                return
+            p = w
+            while p is not None:
+                if p is self.cal or p is self.tree:
+                    return
+                p = p.master
+        except Exception:
+            return
+        self.tree.selection_remove(*self.tree.selection())
+        self.cal.clear_selection()
+
+    def on_tree_double_click(self, event):
+        """일정 행을 더블클릭하면 '선택 일정 수정'과 같이 수정 모드로 전환"""
+        if self.tree.identify_region(event.x, event.y) not in ("cell", "tree"):
+            return
+        row = self.tree.identify_row(event.y)
+        if not row:
+            return
+        self.tree.selection_set(row)
+        self.on_edit()
+        return "break"
 
     def on_edit(self):
         sel = self.tree.selection()
