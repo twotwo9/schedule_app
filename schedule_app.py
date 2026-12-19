@@ -1,0 +1,914 @@
+import os
+import sys
+import json
+import queue
+import sqlite3
+import datetime as dt
+import tkinter as tk
+from tkinter import ttk, messagebox, colorchooser
+
+import requests
+from tkcalendar import Calendar
+from apscheduler.schedulers.background import BackgroundScheduler
+
+try:
+    from korean_lunar_calendar import KoreanLunarCalendar
+    _LUNAR = KoreanLunarCalendar()
+except ImportError:
+    _LUNAR = None
+
+BASE_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
+            else os.path.dirname(os.path.abspath(__file__)))
+DB_PATH = os.path.join(BASE_DIR, "schedule.db")
+SETTINGS_PATH = os.path.join(BASE_DIR, "settings.json")
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+FMT = "%Y-%m-%d %H:%M"
+TIME_VALUES = [f"{h:02d}:{m:02d}" for h in range(24) for m in (0, 30)]  # 24시간, 30분 단위
+REMIND_VALUES = [str(v) for v in range(0, 181, 10)]                      # 알림: 0~180분, 10분 단위
+
+# ---------- 테마 ----------
+THEMES = {
+    "라이트": dict(bg="#f3f4f6", fg="#222222", panel="#ffffff", field="#ffffff",
+                 header="#e3e8ef", border="#c9ced6", accent="#1976d2", accent_fg="#ffffff",
+                 other="#b0b0b0", sun="#d32f2f", sun_l="#e89a9a",
+                 sat="#2e7d32", sat_l="#8fc793", mark_bg="#fff3c4", mark_fg="#333333"),
+    "다크": dict(bg="#1e1e1e", fg="#e6e6e6", panel="#2b2b2b", field="#333333",
+               header="#3a3a3a", border="#4a4a4a", accent="#3b82f6", accent_fg="#ffffff",
+               other="#6b6b6b", sun="#ff6b6b", sun_l="#9c5555",
+               sat="#6fd08c", sat_l="#4a7a58", mark_bg="#5a4b1a", mark_fg="#ffe9a0"),
+    "블랙": dict(bg="#000000", fg="#dddddd", panel="#0d0d0d", field="#1a1a1a",
+               header="#222222", border="#333333", accent="#8ab4f8", accent_fg="#000000",
+               other="#555555", sun="#ff7b7b", sun_l="#8f4a4a",
+               sat="#7be08f", sat_l="#41694b", mark_bg="#4a3f12", mark_fg="#ffe9a0"),
+    "세피아": dict(bg="#efe5cf", fg="#4a3b28", panel="#f8f1e0", field="#fffaf0",
+                 header="#e0d2b4", border="#c8b793", accent="#a0662b", accent_fg="#ffffff",
+                 other="#b8a98a", sun="#b3261e", sun_l="#d9a09b",
+                 sat="#2f6b3a", sat_l="#9bbf9f", mark_bg="#f3dc9c", mark_fg="#4a3b28"),
+    "네이비": dict(bg="#101a30", fg="#e3e9f5", panel="#17233f", field="#1f2f52",
+                 header="#233559", border="#34487a", accent="#4f8cff", accent_fg="#ffffff",
+                 other="#5c6b8f", sun="#ff7b7b", sun_l="#96506a",
+                 sat="#6fd9a0", sat_l="#40705a", mark_bg="#4b4a22", mark_fg="#fff2a8"),
+    "연녹색": dict(bg="#e6f0e3", fg="#1f3324", panel="#f4faf2", field="#ffffff",
+                 header="#cfe2ca", border="#a9c5a2", accent="#3f8f4f", accent_fg="#ffffff",
+                 other="#a4b8a0", sun="#c62828", sun_l="#e0a3a3",
+                 sat="#1b6e2e", sat_l="#8fbf98", mark_bg="#fdf1b8", mark_fg="#2d3a20"),
+}
+CHK_SIZE = 18
+DEFAULT_THEME = "라이트"
+T = dict(THEMES[DEFAULT_THEME])
+
+TODAY_DEFAULT = {"라이트": "#ffd180", "다크": "#9a6700", "블랙": "#9a6700",
+                 "세피아": "#e8b66b", "네이비": "#b8860b", "연녹색": "#ffd180"}
+COLOR_ITEMS = (("event", "일정이 있는 날"),
+               ("today", "오늘 날짜"),
+               ("selected", "선택한 날짜 (등록 위치)"))
+
+
+def lunar_text(date_str):
+    """'YYYY-MM-DD'(양력) -> '음력 YYYY-MM-DD' (윤달은 '윤' 표시)"""
+    if _LUNAR is None:
+        return "음력 (korean_lunar_calendar 미설치)"
+    try:
+        y, m, d = (int(v) for v in date_str.split("-"))
+        if not _LUNAR.setSolarDate(y, m, d):
+            return "음력 (지원 범위 밖)"
+        leap = "윤" if _LUNAR.isIntercalation else ""
+        return (f"음력 {_LUNAR.lunarYear}-{leap}"
+                f"{_LUNAR.lunarMonth:02d}-{_LUNAR.lunarDay:02d}")
+    except Exception:
+        return "음력 (변환 실패)"
+
+
+def contrast(hex_color):
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return "#000000" if (0.299 * r + 0.587 * g + 0.114 * b) > 150 else "#ffffff"
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(data):
+    try:
+        with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except OSError:
+        pass
+
+
+popup_queue = queue.Queue()
+
+
+# ---------- DB ----------
+def db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    with db() as c:
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                event_dt TEXT NOT NULL,
+                remind_min INTEGER NOT NULL DEFAULT 10,
+                notified INTEGER NOT NULL DEFAULT 0
+            )""")
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(events)")}
+        if "memo" not in cols:
+            c.execute("ALTER TABLE events ADD COLUMN memo TEXT DEFAULT ''")
+        if "alert" not in cols:
+            c.execute("ALTER TABLE events ADD COLUMN alert INTEGER NOT NULL DEFAULT 1")
+
+
+def add_event(title, event_dt, remind_min, memo, alert):
+    with db() as c:
+        cur = c.execute(
+            "INSERT INTO events (title, event_dt, remind_min, memo, alert) "
+            "VALUES (?,?,?,?,?)",
+            (title, event_dt.strftime(FMT), remind_min, memo, int(alert)))
+        return cur.lastrowid
+
+
+def update_event(event_id, title, event_dt, remind_min, memo, alert):
+    with db() as c:
+        c.execute(
+            "UPDATE events SET title=?, event_dt=?, remind_min=?, memo=?, "
+            "alert=?, notified=0 WHERE id=?",
+            (title, event_dt.strftime(FMT), remind_min, memo, int(alert), event_id))
+
+
+def delete_event(event_id):
+    with db() as c:
+        c.execute("DELETE FROM events WHERE id=?", (event_id,))
+
+
+def events_on(date_str):
+    with db() as c:
+        return c.execute(
+            "SELECT * FROM events WHERE event_dt LIKE ? ORDER BY event_dt",
+            (date_str + "%",)).fetchall()
+
+
+def all_events():
+    with db() as c:
+        return c.execute("SELECT id, title, event_dt FROM events").fetchall()
+
+
+# ---------- 알림 ----------
+def send_telegram(text):
+    if not BOT_TOKEN or not CHAT_ID:
+        return False
+    try:
+        r = requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+            data={"chat_id": CHAT_ID, "text": text}, timeout=10)
+        return r.ok
+    except requests.RequestException:
+        return False
+
+
+def notify_job(event_id):
+    with db() as c:
+        ev = c.execute(
+            "SELECT * FROM events WHERE id=? AND notified=0 AND alert=1",
+            (event_id,)).fetchone()
+        if not ev:
+            return
+        msg = f"📅 일정 알림\n{ev['title']}\n시간: {ev['event_dt']}"
+        if ev["memo"]:
+            msg += f"\n메모: {ev['memo']}"
+        send_telegram(msg)
+        popup_queue.put(msg)
+        c.execute("UPDATE events SET notified=1 WHERE id=?", (event_id,))
+
+
+scheduler = BackgroundScheduler()
+
+
+def schedule_event(event_id, event_dt, remind_min):
+    now = dt.datetime.now()
+    if event_dt <= now:
+        return
+    remind_at = event_dt - dt.timedelta(minutes=remind_min)
+    if remind_at <= now:
+        remind_at = now + dt.timedelta(seconds=2)
+    scheduler.add_job(
+        notify_job, "date", run_date=remind_at, args=[event_id],
+        id=f"ev{event_id}", replace_existing=True, misfire_grace_time=3600)
+
+
+def restore_jobs():
+    with db() as c:
+        rows = c.execute(
+            "SELECT * FROM events WHERE notified=0 AND alert=1").fetchall()
+    for r in rows:
+        schedule_event(r["id"], dt.datetime.strptime(r["event_dt"], FMT),
+                       r["remind_min"])
+
+
+# ---------- 달력 (일요일 시작, 일/토 색상) ----------
+MONTH_LABEL_WIDTH_KO = 4   # "12월" 표시 폭 (잘리면 5로 늘리세요)
+MONTH_LABEL_WIDTH_EN = 9   # "September" 등 영문 월 이름 폭
+
+
+class WeekendCalendar(Calendar):
+    allow_month_move = True
+    marks = {}
+    _other_label = None
+    _other_saved = ("", "")
+
+    def _month_offset(self, label, day):
+        """다른 달 칸이면 이전(-1)/다음(+1), 현재 달이면 0 (이벤트 태그와 무관한 위치 기준)"""
+        if label in self._calendar[0] and day > 7:
+            return -1
+        if any(label in week for week in self._calendar[4:]) and day < 15:
+            return 1
+        return 0
+
+    def _in_view(self, d):
+        return (d.year, d.month) == (self._date.year, self._date.month)
+
+    @staticmethod
+    def _mark_colors(tag):
+        if tag == "today":
+            return T["today"], T["today_fg"]
+        if T.get("event_custom") or tag == "has":
+            fg = T["mark_fg"]
+        else:
+            fg = T["sun"] if tag == "has_sun" else T["sat"]
+        return T["mark_bg"], fg
+
+    def _paint_other_marks(self):
+        """이전/다음 달 칸(흐린 날짜)에도 일정·오늘 색을 직접 칠함"""
+        for week in self._calendar:
+            for label in week:
+                try:
+                    day = int(label.cget("text"))
+                except (ValueError, tk.TclError):
+                    continue
+                off = self._month_offset(label, day)
+                if off == 0:
+                    continue
+                year, month = self._date.year, self._date.month + off
+                if month == 0:
+                    year, month = year - 1, 12
+                elif month == 13:
+                    year, month = year + 1, 1
+                try:
+                    tag = self.marks.get(self.date(year, month, day))
+                except ValueError:
+                    continue
+                if tag:
+                    bg, fg = self._mark_colors(tag)
+                    label.configure(background=bg, foreground=fg)
+
+    def _unhighlight_other(self):
+        if self._other_label is not None:
+            try:
+                self._other_label.configure(foreground=self._other_saved[0],
+                                            background=self._other_saved[1])
+            except Exception:
+                pass
+            self._other_label = None
+
+    def _highlight_other_selection(self):
+        self._unhighlight_other()
+        sd = self._sel_date
+        if sd is None or self._in_view(sd) or "sel_bg" not in T:
+            return
+        before = (sd.year, sd.month) < (self._date.year, self._date.month)
+        rows = self._calendar[:1] if before else self._calendar[4:]
+        for week in rows:
+            for label in week:
+                try:
+                    if int(label.cget("text")) == sd.day and \
+                            self._month_offset(label, sd.day) == (-1 if before else 1):
+                        self._other_label = label
+                        self._other_saved = (str(label.cget("foreground")),
+                                             str(label.cget("background")))
+                        label.configure(foreground=T["sel_fg"], background=T["sel_bg"])
+                        return
+                except (ValueError, tk.TclError):
+                    continue
+
+    def _remove_selection(self):
+        sd = self._sel_date
+        if sd is not None and not self._in_view(sd):
+            self._unhighlight_other()
+            return
+        super()._remove_selection()
+
+    def _display_selection(self):
+        sd = self._sel_date
+        if sd is not None and not self._in_view(sd):
+            self._highlight_other_selection()
+            return
+        super()._display_selection()
+
+    def _on_click(self, event):
+        """월 이동 켜짐: 다른 달 날짜 클릭 시 그 달로 이동 / 꺼짐: 달은 그대로, 날짜만 선택"""
+        label = event.widget
+        try:
+            if "disabled" in label.state():
+                return
+            day = int(label.cget("text"))
+        except (ValueError, tk.TclError):
+            return
+        off = self._month_offset(label, day)
+        if off == 0:
+            return super()._on_click(event)
+        if self.allow_month_move:
+            (self._prev_month if off < 0 else self._next_month)()
+            year, month = self._date.year, self._date.month
+        else:
+            year, month = self._date.year, self._date.month + off
+            if month == 0:
+                year, month = year - 1, 12
+            elif month == 13:
+                year, month = year + 1, 1
+        self._remove_selection()
+        self._sel_date = self.date(year, month, day)
+        self._display_selection()
+        self.event_generate("<<CalendarSelected>>")
+
+    def swap_header(self):
+        """연도(◀ 2026 ▶)는 왼쪽, 월(◀ 12월 ▶)은 오른쪽 끝으로 배치"""
+        try:
+            f_month = self._l_month.master
+            f_year = self._l_year.master
+            f_month.pack_forget()
+            f_year.pack_forget()
+            f_year.pack(side="left")
+            f_month.pack(side="right")
+            self._fit_month_width()
+        except Exception:
+            pass
+
+    def _fit_month_width(self):
+        text = str(self._header_month.cget("text"))
+        width = MONTH_LABEL_WIDTH_KO if text.endswith("월") else MONTH_LABEL_WIDTH_EN
+        self._header_month.configure(width=width)
+
+    def _display_calendar(self):
+        super()._display_calendar()
+        self._other_label = None
+        try:
+            self._fit_month_width()
+        except Exception:
+            pass
+        try:
+            for week in self._calendar:
+                for col, label in enumerate(week):
+                    label.configure(foreground="", background="")
+                    if col not in (0, 6):
+                        continue
+                    style = str(label.cget("style"))
+                    if style.startswith("we_om") or style.startswith("normal_om"):
+                        fg = T["sun_l"] if col == 0 else T["sat_l"]
+                    elif style.startswith("we") or style.startswith("normal"):
+                        fg = T["sun"] if col == 0 else T["sat"]
+                    else:
+                        continue
+                    label.configure(foreground=fg)
+        except Exception:
+            pass
+        try:
+            self._paint_other_marks()
+        except Exception:
+            pass
+        try:
+            self._highlight_other_selection()
+        except Exception:
+            pass
+
+    def color_headers(self):
+        try:
+            self._week_days[0].configure(foreground=T["sun"])
+            self._week_days[6].configure(foreground=T["sat"])
+        except Exception:
+            pass
+
+
+def make_calendar(parent):
+    kwargs = dict(selectmode="day", date_pattern="yyyy-mm-dd",
+                  firstweekday="sunday", showweeknumbers=False)
+    try:
+        cal = WeekendCalendar(parent, locale="ko_KR", **kwargs)
+    except Exception:
+        cal = WeekendCalendar(parent, **kwargs)
+    cal.swap_header()
+    return cal
+
+
+# ---------- GUI ----------
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("일정 기록 / 관리")
+        self.geometry("920x640")
+        self.settings = load_settings()
+        self.settings_win = None
+        self.swatches = {}
+        self._marked_day = None
+        self.editing_id = None
+        self.setup_check_style()
+
+        body = ttk.Frame(self)
+        body.pack(fill="both", expand=True)
+
+        self.cal = make_calendar(body)
+        self.cal.pack(side="left", fill="both", expand=True, padx=8, pady=8)
+        self.cal.bind("<<CalendarSelected>>", lambda e: self.refresh_list())
+
+        right = ttk.Frame(body)
+        right.pack(side="right", fill="both", padx=8, pady=8)
+        ttk.Button(right, text="⚙ 설정", command=self.open_settings).pack(
+            side="bottom", anchor="e")
+
+        cols = ("time", "title", "memo", "state")
+        self.tree = ttk.Treeview(right, columns=cols, show="headings", height=10)
+        for col, text, w in (("time", "시간", 55), ("title", "제목", 130),
+                             ("memo", "메모", 170), ("state", "상태", 70)):
+            self.tree.heading(col, text=text)
+            self.tree.column(col, width=w, anchor="center")
+        self.tree.pack(fill="x")
+        act = ttk.Frame(right)
+        act.pack(fill="x", pady=4)
+        ttk.Button(act, text="선택 일정 수정", command=self.on_edit).pack(
+            side="left", expand=True, fill="x", padx=(0, 2))
+        ttk.Button(act, text="선택 일정 삭제", command=self.on_delete).pack(
+            side="left", expand=True, fill="x", padx=(2, 0))
+
+        form = self.form = ttk.LabelFrame(right, text="일정 추가 (선택한 날짜)")
+        form.pack(fill="x", pady=8)
+        self.var_title = tk.StringVar()
+        self.var_time = tk.StringVar(value="09:00")
+        self.var_memo = tk.StringVar()
+        self.var_remind = tk.StringVar(value="10")
+        self.var_alert = tk.BooleanVar(value=False)
+        rows = (("제목", self.var_title), ("메모", self.var_memo),
+                ("시간(HH:MM)", self.var_time), ("알림(분 전)", self.var_remind))
+        self.entries = []
+        for i, (label, var) in enumerate(rows):
+            ttk.Label(form, text=label).grid(row=i, column=0, sticky="w", padx=4, pady=2)
+            if label.startswith("시간"):
+                ent = ttk.Combobox(form, textvariable=var, values=TIME_VALUES,
+                                   width=29, height=12)
+            elif label.startswith("알림"):
+                ent = ttk.Combobox(form, textvariable=var, values=REMIND_VALUES,
+                                   width=29, height=12)
+            else:
+                ent = ttk.Entry(form, textvariable=var, width=30)
+            ent.grid(row=i, column=1, padx=4, pady=2)
+            self.entries.append(ent)
+        self.ent_time, self.ent_remind = self.entries[2], self.entries[3]
+        ttk.Checkbutton(form, text="알림 사용 (체크 시 시간 입력, 미래 일정만 알림)",
+                        style="V.TCheckbutton", variable=self.var_alert,
+                        command=self.on_toggle_alert).grid(row=4, column=0, columnspan=2)
+        btns = ttk.Frame(form)
+        btns.grid(row=5, column=0, columnspan=2, pady=6)
+        self.btn_add = ttk.Button(btns, text="등록", command=self.on_add)
+        self.btn_add.pack(side="left", padx=2)
+        self.btn_cancel = ttk.Button(btns, text="수정 취소", command=self.end_edit)
+
+        self.var_month_move = tk.BooleanVar(
+            value=self.settings.get("month_move",
+                                    self.settings.get("next_month_move", True)))
+        self.cal.allow_month_move = self.var_month_move.get()
+        ttk.Checkbutton(right, text="월 이동 (이전/다음 달 날짜 클릭 시 해당 월로 이동)",
+                        style="V.TCheckbutton", variable=self.var_month_move,
+                        command=self.on_toggle_month_move).pack(anchor="w", pady=(0, 4))
+
+        name = self.settings.get("theme", DEFAULT_THEME)
+        self.apply_theme(name if name in THEMES else DEFAULT_THEME, save=False)
+        self.on_toggle_alert()
+        self.refresh_list()
+        self.after(1000, self.poll_popups)
+
+    # ----- 테마 -----
+    def apply_theme(self, name, save=True):
+        T.clear()
+        T.update(THEMES[name])
+        self.theme_name = name
+        self._apply_custom_colors(name)
+
+        st = ttk.Style(self)
+        self.draw_checks()
+        self.configure(bg=T["bg"])
+        st.configure(".", background=T["bg"], foreground=T["fg"],
+                     fieldbackground=T["field"], bordercolor=T["border"],
+                     lightcolor=T["bg"], darkcolor=T["bg"])
+        st.configure("TFrame", background=T["bg"])
+        st.configure("TLabel", background=T["bg"], foreground=T["fg"])
+        st.configure("TLabelframe", background=T["bg"], bordercolor=T["border"])
+        st.configure("TLabelframe.Label", background=T["bg"], foreground=T["fg"])
+        st.configure("TButton", background=T["header"], foreground=T["fg"],
+                     bordercolor=T["border"], padding=4)
+        st.map("TButton", background=[("active", T["accent"])],
+               foreground=[("active", T["accent_fg"])])
+        st.configure("TEntry", fieldbackground=T["field"], foreground=T["fg"],
+                     insertcolor=T["fg"])
+        st.map("TEntry", fieldbackground=[("disabled", T["header"])],
+               foreground=[("disabled", T["other"])])
+        st.configure("TCombobox", fieldbackground=T["field"], background=T["header"],
+                     foreground=T["fg"], arrowcolor=T["fg"], bordercolor=T["border"],
+                     selectbackground=T["field"], selectforeground=T["fg"])
+        st.map("TCombobox",
+               fieldbackground=[("readonly", T["field"]), ("disabled", T["header"])],
+               foreground=[("disabled", T["other"])],
+               selectbackground=[("readonly", T["field"])],
+               selectforeground=[("readonly", T["fg"])])
+        self.option_add("*TCombobox*Listbox.background", T["panel"])
+        self.option_add("*TCombobox*Listbox.foreground", T["fg"])
+        self.option_add("*TCombobox*Listbox.selectBackground", T["accent"])
+        self.option_add("*TCombobox*Listbox.selectForeground", T["accent_fg"])
+        for cb in getattr(self, "entries", [])[2:]:
+            try:
+                pop = self.tk.eval(f"ttk::combobox::PopdownWindow {cb}")
+                self.tk.call(f"{pop}.f.l", "configure", "-background", T["panel"],
+                             "-foreground", T["fg"], "-selectbackground", T["accent"],
+                             "-selectforeground", T["accent_fg"])
+            except tk.TclError:
+                pass
+        st.configure("TCheckbutton", background=T["bg"], foreground=T["fg"])
+        st.map("TCheckbutton", background=[("active", T["bg"])])
+        st.configure("V.TCheckbutton", background=T["bg"], foreground=T["fg"])
+        st.map("V.TCheckbutton", background=[("active", T["bg"])])
+        st.configure("TRadiobutton", background=T["bg"], foreground=T["fg"])
+        st.map("TRadiobutton", background=[("active", T["bg"])])
+        st.configure("Treeview", background=T["panel"], fieldbackground=T["panel"],
+                     foreground=T["fg"], bordercolor=T["border"])
+        st.map("Treeview", background=[("selected", T["accent"])],
+               foreground=[("selected", T["accent_fg"])])
+        st.configure("Treeview.Heading", background=T["header"], foreground=T["fg"])
+        st.configure("TNotebook", background=T["bg"], bordercolor=T["border"])
+        st.configure("TNotebook.Tab", background=T["header"], foreground=T["fg"],
+                     padding=(10, 4))
+        st.map("TNotebook.Tab", background=[("selected", T["accent"])],
+               foreground=[("selected", T["accent_fg"])])
+
+        try:
+            self.cal.configure(
+                background=T["header"], foreground=T["fg"],
+                headersbackground=T["header"], headersforeground=T["fg"],
+                normalbackground=T["panel"], normalforeground=T["fg"],
+                weekendbackground=T["panel"], weekendforeground=T["fg"],
+                othermonthbackground=T["bg"], othermonthforeground=T["other"],
+                othermonthwebackground=T["bg"], othermonthweforeground=T["other"],
+                selectbackground=T["sel_bg"], selectforeground=T["sel_fg"],
+                bordercolor=T["border"])
+        except Exception:
+            pass
+        self.cal.color_headers()
+        sun_fg = T["mark_fg"] if T["event_custom"] else T["sun"]
+        sat_fg = T["mark_fg"] if T["event_custom"] else T["sat"]
+        self.cal.tag_config("has", background=T["mark_bg"], foreground=T["mark_fg"])
+        self.cal.tag_config("has_sun", background=T["mark_bg"], foreground=sun_fg)
+        self.cal.tag_config("has_sat", background=T["mark_bg"], foreground=sat_fg)
+        self.cal.tag_config("today", background=T["today"], foreground=T["today_fg"])
+        self.refresh_marks()
+        try:
+            self.cal._display_calendar()
+        except Exception:
+            pass
+
+        if self.settings_win is not None and self.settings_win.winfo_exists():
+            self.settings_win.configure(bg=T["bg"])
+            self.refresh_swatches()
+        if save:
+            self.settings["theme"] = name
+            save_settings(self.settings)
+
+    def setup_check_style(self):
+        """체크박스 표시를 X 대신 V 체크 이미지로 교체"""
+        st = ttk.Style(self)
+        try:
+            st.theme_use("clam")
+        except tk.TclError:
+            pass
+        self.chk_off = tk.PhotoImage(master=self, width=CHK_SIZE, height=CHK_SIZE)
+        self.chk_on = tk.PhotoImage(master=self, width=CHK_SIZE, height=CHK_SIZE)
+        try:
+            st.element_create("V.indicator", "image", str(self.chk_off),
+                              ("selected", str(self.chk_on)), sticky="w")
+            st.layout("V.TCheckbutton", [
+                ("Checkbutton.padding", {"sticky": "nswe", "children": [
+                    ("V.indicator", {"side": "left", "sticky": ""}),
+                    ("Checkbutton.focus", {"side": "left", "sticky": "w", "children": [
+                        ("Checkbutton.label", {"sticky": "nswe"})]})]})])
+        except tk.TclError:
+            pass
+
+    def draw_checks(self):
+        n = CHK_SIZE
+        for img, checked in ((self.chk_off, False), (self.chk_on, True)):
+            img.put(T["field"], to=(0, 0, n, n))
+            for box in ((0, 0, n, 1), (0, n - 1, n, n), (0, 0, 1, n), (n - 1, 0, n, n)):
+                img.put(T["border"], to=box)
+            if checked:
+                pts = [(4, 8), (5, 9), (6, 10), (7, 11),
+                       (8, 10), (9, 9), (10, 8), (11, 7), (12, 6), (13, 5)]
+                for x, y in pts:
+                    img.put(T["fg"], to=(x, y, x + 1, y + 2))
+
+    def _apply_custom_colors(self, name):
+        c = self.settings.get("colors", {})
+        T["today"] = c.get("today") or TODAY_DEFAULT.get(name, "#ffd180")
+        T["today_fg"] = contrast(T["today"])
+        T["sel_bg"] = c.get("selected") or T["accent"]
+        T["sel_fg"] = contrast(T["sel_bg"]) if c.get("selected") else T["accent_fg"]
+        T["event_custom"] = bool(c.get("event"))
+        if c.get("event"):
+            T["mark_bg"] = c["event"]
+            T["mark_fg"] = contrast(c["event"])
+
+    def current_color(self, key):
+        return {"event": T["mark_bg"], "today": T["today"],
+                "selected": T["sel_bg"]}[key]
+
+    def refresh_swatches(self):
+        for key, sw in self.swatches.items():
+            try:
+                sw.configure(bg=self.current_color(key))
+            except tk.TclError:
+                pass
+
+    def pick_color(self, key):
+        _, hex_value = colorchooser.askcolor(
+            initialcolor=self.current_color(key), parent=self.settings_win,
+            title="색상 선택")
+        if not hex_value:
+            return
+        self.settings.setdefault("colors", {})[key] = hex_value
+        save_settings(self.settings)
+        self.apply_theme(self.theme_name, save=False)
+
+    def reset_colors(self):
+        self.settings.pop("colors", None)
+        save_settings(self.settings)
+        self.apply_theme(self.theme_name, save=False)
+
+    # ----- 설정 창 -----
+    def open_settings(self):
+        if self.settings_win is not None and self.settings_win.winfo_exists():
+            self.settings_win.lift()
+            return
+        win = tk.Toplevel(self)
+        win.title("설정")
+        win.geometry("400x420")
+        win.configure(bg=T["bg"])
+        win.transient(self)
+        self.settings_win = win
+
+        nb = ttk.Notebook(win)
+        nb.pack(fill="both", expand=True, padx=8, pady=8)
+
+        tab_view = ttk.Frame(nb, padding=12)
+        nb.add(tab_view, text="화면 설정")
+        ttk.Label(tab_view, text="화면 테마 (선택 즉시 적용·저장)").pack(anchor="w", pady=(0, 8))
+        self.var_theme = tk.StringVar(value=self.theme_name)
+        for name, th in THEMES.items():
+            row = ttk.Frame(tab_view)
+            row.pack(fill="x", pady=2)
+            ttk.Radiobutton(row, text=name, value=name, variable=self.var_theme,
+                            command=lambda: self.apply_theme(self.var_theme.get())
+                            ).pack(side="left")
+            for key in ("bg", "panel", "accent", "sun", "sat"):
+                tk.Label(row, bg=th[key], width=2, relief="solid", bd=1).pack(
+                    side="right", padx=1)
+
+        tab_color = ttk.Frame(nb, padding=12)
+        nb.add(tab_color, text="색상 설정")
+        ttk.Label(tab_color, text="달력 표시 색상 (변경 즉시 적용·저장)").pack(
+            anchor="w", pady=(0, 8))
+        self.swatches = {}
+        for key, label in COLOR_ITEMS:
+            row = ttk.Frame(tab_color)
+            row.pack(fill="x", pady=4)
+            ttk.Label(row, text=label, width=20).pack(side="left")
+            sw = tk.Label(row, width=6, relief="solid", bd=1)
+            sw.pack(side="left", padx=6)
+            self.swatches[key] = sw
+            ttk.Button(row, text="변경",
+                       command=lambda k=key: self.pick_color(k)).pack(side="left")
+        ttk.Button(tab_color, text="기본색으로 되돌리기",
+                   command=self.reset_colors).pack(anchor="w", pady=(12, 0))
+        self.refresh_swatches()
+
+        tab_info = ttk.Frame(nb, padding=12)
+        nb.add(tab_info, text="정보")
+        tg = "설정됨" if (BOT_TOKEN and CHAT_ID) else "미설정 (PC 팝업만 동작)"
+        for text in (f"DB 파일:\n{DB_PATH}", f"설정 파일:\n{SETTINGS_PATH}",
+                     f"텔레그램 알림: {tg}"):
+            ttk.Label(tab_info, text=text, wraplength=320, justify="left").pack(
+                anchor="w", pady=6)
+
+        ttk.Button(win, text="닫기", command=win.destroy).pack(pady=(0, 8))
+
+    # ----- 일정 -----
+    def refresh_marks(self):
+        self.cal.calevent_remove("all")
+        today = dt.date.today()
+        has_today = False
+        marks = {}
+        self.cal.marks = marks
+        for r in all_events():
+            d = dt.datetime.strptime(r["event_dt"], FMT).date()
+            wd = d.weekday()
+            if d == today:
+                tag = "today"
+                has_today = True
+            else:
+                tag = "has_sat" if wd == 5 else "has_sun" if wd == 6 else "has"
+            marks[d] = tag
+            self.cal.calevent_create(d, r["title"], tag)
+        marks[today] = "today"
+        if not has_today:
+            self.cal.calevent_create(today, "오늘", "today")
+        self._marked_day = today
+        try:
+            self.cal._display_calendar()
+        except Exception:
+            pass
+
+    def refresh_list(self):
+        date_str = self.cal.get_date()
+        self.form.configure(text=f"일정 추가 (양력 {date_str} / {lunar_text(date_str)})")
+        self.tree.delete(*self.tree.get_children())
+        now = dt.datetime.now()
+        for r in events_on(self.cal.get_date()):
+            ev_dt = dt.datetime.strptime(r["event_dt"], FMT)
+            if not r["alert"]:
+                state = "기록"
+            elif r["notified"]:
+                state = "알림완료"
+            elif ev_dt <= now:
+                state = "기록"
+            else:
+                state = "알림대기"
+            self.tree.insert("", "end", iid=str(r["id"]), values=(
+                self.time_label(r), r["title"], r["memo"] or "", state))
+
+    def on_toggle_alert(self):
+        if self.var_alert.get():
+            self.ent_time.configure(state="normal")
+            self.ent_remind.configure(state="normal")
+            if not self.var_time.get().strip():
+                self.var_time.set("09:00")
+            if not self.var_remind.get().strip():
+                self.var_remind.set("10")
+        else:
+            self.var_time.set("")
+            self.ent_time.configure(state="disabled")
+            self.ent_remind.configure(state="disabled")
+
+    @staticmethod
+    def time_label(r):
+        t = r["event_dt"][11:]
+        return "" if (not r["alert"] and t == "00:00") else t
+
+    def on_toggle_month_move(self):
+        self.cal.allow_month_move = self.var_month_move.get()
+        self.settings["month_move"] = self.var_month_move.get()
+        save_settings(self.settings)
+
+    def on_add(self):
+        title = self.var_title.get().strip()
+        if not title:
+            return messagebox.showwarning("입력 오류", "제목을 입력하세요.")
+        use_alert = self.var_alert.get()
+        time_str = self.var_time.get().strip() if use_alert else "00:00"
+        try:
+            event_dt = dt.datetime.strptime(
+                f"{self.cal.get_date()} {time_str}", FMT)
+            remind = int(self.var_remind.get() or 0) if use_alert else 0
+            if remind < 0:
+                raise ValueError
+        except ValueError:
+            return messagebox.showwarning(
+                "입력 오류", "시간은 HH:MM, 알림은 0 이상의 정수로 입력하세요.")
+
+        memo = self.var_memo.get().strip()
+        if self.editing_id is not None:
+            eid = self.editing_id
+            update_event(eid, title, event_dt, remind, memo, use_alert)
+            if scheduler.get_job(f"ev{eid}"):
+                scheduler.remove_job(f"ev{eid}")
+            self.end_edit()
+        else:
+            eid = add_event(title, event_dt, remind, memo, use_alert)
+        if use_alert:
+            schedule_event(eid, event_dt, remind)
+        self.var_title.set("")
+        self.var_memo.set("")
+        self.refresh_marks()
+        self.refresh_list()
+
+    def on_edit(self):
+        sel = self.tree.selection()
+        if not sel:
+            return messagebox.showinfo("수정", "수정할 일정을 목록에서 선택하세요.")
+        eid = int(sel[0])
+        with db() as c:
+            ev = c.execute("SELECT * FROM events WHERE id=?", (eid,)).fetchone()
+        if not ev:
+            return
+        self.editing_id = eid
+        self.var_title.set(ev["title"])
+        self.var_memo.set(ev["memo"] or "")
+        self.var_remind.set(str(ev["remind_min"]))
+        has_time = bool(ev["alert"]) or ev["event_dt"][11:] != "00:00"
+        self.var_alert.set(has_time)
+        self.var_time.set(ev["event_dt"][11:] if has_time else "")
+        self.on_toggle_alert()
+        self.btn_add.configure(text="수정 저장")
+        self.btn_cancel.pack(side="left", padx=2)
+
+    def end_edit(self):
+        self.editing_id = None
+        self.var_title.set("")
+        self.var_memo.set("")
+        self.btn_add.configure(text="등록")
+        self.on_toggle_alert()
+        self.btn_cancel.pack_forget()
+
+    def on_delete(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        eid = int(sel[0])
+        if not messagebox.askyesno("삭제", "선택한 일정을 삭제할까요?"):
+            return
+        delete_event(eid)
+        if self.editing_id == eid:
+            self.end_edit()
+        if scheduler.get_job(f"ev{eid}"):
+            scheduler.remove_job(f"ev{eid}")
+        self.refresh_marks()
+        self.refresh_list()
+
+    def show_alert(self, msg):
+        """항상 맨 앞에 뜨는 알림창 (메인 창이 최소화돼도 표시)"""
+        win = tk.Toplevel(self)
+        win.title("일정 알림")
+        win.configure(bg=T["bg"])
+        win.resizable(False, False)
+        ttk.Label(win, text=msg, justify="left", wraplength=360,
+                  padding=20).pack()
+        ttk.Button(win, text="확인", command=win.destroy).pack(pady=(0, 14))
+        win.bind("<Return>", lambda e: win.destroy())
+        win.update_idletasks()
+        x = (win.winfo_screenwidth() - win.winfo_reqwidth()) // 2
+        y = (win.winfo_screenheight() - win.winfo_reqheight()) // 3
+        win.geometry(f"+{x}+{y}")
+        win.attributes("-topmost", True)
+        win.deiconify()
+        win.lift()
+        try:
+            win.focus_force()
+        except tk.TclError:
+            pass
+
+        def keep_front():
+            if win.winfo_exists():
+                win.attributes("-topmost", True)
+                win.lift()
+                win.after(1000, keep_front)
+        win.after(1000, keep_front)
+
+    def poll_popups(self):
+        if self._marked_day != dt.date.today():
+            self.refresh_marks()
+        try:
+            while True:
+                msg = popup_queue.get_nowait()
+                self.bell()
+                self.show_alert(msg)
+                self.refresh_list()
+        except queue.Empty:
+            pass
+        self.after(1000, self.poll_popups)
+
+
+def main():
+    init_db()
+    scheduler.start()
+    restore_jobs()
+    app = App()
+    try:
+        app.mainloop()
+    finally:
+        scheduler.shutdown(wait=False)
+
+
+if __name__ == "__main__":
+    main()
