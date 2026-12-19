@@ -78,8 +78,9 @@ COLOR_ITEMS = (("event", "일정이 있는 날"),
                ("selected", "선택한 날짜 (등록 위치)"))
 
 
-def set_hangul_mode():
-    """제목/메모 입력칸에 포커스가 오면 한글 입력 모드로 전환 (Windows 전용)"""
+def set_hangul_mode(root=None):
+    """제목/메모 입력칸에 포커스가 오면 한글 모드로 전환하고,
+    조합 중인 글자(IME 조합창)의 글꼴을 입력칸 글꼴 크기에 맞춤 (Windows 전용)"""
     if sys.platform != "win32":
         return
     try:
@@ -107,6 +108,28 @@ def set_hangul_mode():
             if imm32.ImmGetConversionStatus(himc, ctypes.byref(conv), ctypes.byref(sent)):
                 # IME_CMODE_LANGUAGE(0x3) 비트를 지우고 IME_CMODE_NATIVE(0x1) 설정
                 imm32.ImmSetConversionStatus(himc, (conv.value & ~0x3) | 0x1, sent.value)
+            if root is not None:
+                class LOGFONTW(ctypes.Structure):
+                    _fields_ = [("lfHeight", ctypes.c_long), ("lfWidth", ctypes.c_long),
+                                ("lfEscapement", ctypes.c_long),
+                                ("lfOrientation", ctypes.c_long),
+                                ("lfWeight", ctypes.c_long), ("lfItalic", ctypes.c_byte),
+                                ("lfUnderline", ctypes.c_byte), ("lfStrikeOut", ctypes.c_byte),
+                                ("lfCharSet", ctypes.c_byte), ("lfOutPrecision", ctypes.c_byte),
+                                ("lfClipPrecision", ctypes.c_byte), ("lfQuality", ctypes.c_byte),
+                                ("lfPitchAndFamily", ctypes.c_byte),
+                                ("lfFaceName", ctypes.c_wchar * 32)]
+                base = tkfont.nametofont("TkTextFont")
+                size = base.actual("size")
+                height = size if size < 0 else -round(size * root.winfo_fpixels("1i") / 72)
+                lf = LOGFONTW()
+                lf.lfHeight = height
+                lf.lfWeight = 400
+                lf.lfCharSet = 1  # DEFAULT_CHARSET
+                lf.lfFaceName = base.actual("family")[:31]
+                imm32.ImmSetCompositionFontW.argtypes = [
+                    wintypes.HANDLE, ctypes.POINTER(LOGFONTW)]
+                imm32.ImmSetCompositionFontW(himc, ctypes.byref(lf))
         finally:
             imm32.ImmReleaseContext(hwnd, himc)
     except Exception:
@@ -274,9 +297,13 @@ class _FakeEvent:
         self.widget = widget
 
 
+FIXED_LINES = 3  # '날짜 세로크기 유지' 사용 시 칸마다 표시하는 제목 줄 수
+
+
 class WeekendCalendar(Calendar):
     allow_month_move = True
     show_titles = True
+    fixed_height = False
     titles = {}
     title_size = None
     num_align = "center"
@@ -288,6 +315,7 @@ class WeekendCalendar(Calendar):
     _tf = None
     _tf_size = None
     _last_w = 0
+    _last_h = 0
     _resize_job = None
     _w0 = None
     _a0 = None
@@ -326,6 +354,20 @@ class WeekendCalendar(Calendar):
             self._tf_size = size
         return self._tf
 
+    def _fixed_lines(self, badge_h, tl_h):
+        """세로 크기 유지 모드: 현재 칸 높이에 들어갈 수 있는 제목 줄 수 계산"""
+        try:
+            first = self._calendar[0][0]
+            master = first.master
+            area = master.winfo_height() - first.winfo_y()
+            if area < 60:
+                return FIXED_LINES
+            cell_h = area / len(self._calendar)
+            n = int((cell_h - badge_h - self.title_gap - 4) // tl_h)
+            return max(2, min(12, n))
+        except Exception:
+            return FIXED_LINES
+
     def _paint_titles(self):
         """제목이 있는 날: 숫자는 맨 위 띠(별도 배경색), 제목은 간격을 두고 그 아래에 표시"""
         first = self._calendar[0][0]
@@ -338,6 +380,10 @@ class WeekendCalendar(Calendar):
         badge_h = tkfont.nametofont("TkDefaultFont").metrics("linespace")
         tfont = self._title_font_obj()
         max_chars = self._title_chars()
+        fixed = self.fixed_height and self.show_titles
+        tl_h = (tfont or tkfont.nametofont("TkDefaultFont")).metrics("linespace")
+        nlines = self._fixed_lines(badge_h, tl_h) if fixed else FIXED_LINES
+        fixed_total = badge_h + self.title_gap + nlines * tl_h
         for week in self._calendar:
             for label in week:
                 try:
@@ -368,9 +414,14 @@ class WeekendCalendar(Calendar):
                 except ValueError:
                     pass
                 if names:
-                    shown = "\n".join(
-                        n if len(n) <= max_chars else n[:max_chars] + "…"
-                        for n in names)
+                    lines = [n if len(n) <= max_chars else n[:max_chars] + "…"
+                             for n in names]
+                    if fixed:
+                        if len(lines) > nlines:
+                            extra = len(lines) - (nlines - 1)
+                            lines = lines[:nlines - 1] + [f"… 외 {extra}건"]
+                        lines += [" "] * (nlines - len(lines))
+                    shown = "\n".join(lines)
                     self._titled.add(label)
                     tx = 0 if self.title_align == "center" else 4
                     label.configure(text=shown, width=CELL_WIDTH,
@@ -387,11 +438,18 @@ class WeekendCalendar(Calendar):
                     badge.lift()
                 else:
                     nx = 0 if self.num_align == "center" else 4
-                    label.configure(text=f"{day}\n ", width=CELL_WIDTH,
-                                    justify=self.num_align,
-                                    anchor=ANCHOR_TOP[self.num_align],
-                                    padding=((nx, 0, nx, 0) if nx else self._p0),
-                                    font=self._f0)
+                    if fixed:
+                        label.configure(text=str(day), width=CELL_WIDTH,
+                                        justify=self.num_align,
+                                        anchor=ANCHOR_TOP[self.num_align],
+                                        padding=(nx, 0, nx, max(0, fixed_total - badge_h)),
+                                        font=self._f0)
+                    else:
+                        label.configure(text=f"{day}\n ", width=CELL_WIDTH,
+                                        justify=self.num_align,
+                                        anchor=ANCHOR_TOP[self.num_align],
+                                        padding=((nx, 0, nx, 0) if nx else self._p0),
+                                        font=self._f0)
                     if badge is not None:
                         badge.place_forget()
 
@@ -552,9 +610,14 @@ class WeekendCalendar(Calendar):
         self.bind("<Configure>", self._on_resize, add="+")
 
     def _on_resize(self, event):
-        if event.widget is not self or abs(event.width - self._last_w) < 8:
+        if event.widget is not self:
+            return
+        dw = abs(event.width - self._last_w) >= 8
+        dh = self.fixed_height and abs(event.height - self._last_h) >= 8
+        if not (dw or dh):
             return
         self._last_w = event.width
+        self._last_h = event.height
         if self._resize_job is not None:
             self.after_cancel(self._resize_job)
         self._resize_job = self.after(60, self._redraw_after_resize)
@@ -691,7 +754,8 @@ class App(tk.Tk):
             self.btn_panel.configure(image=self.arrow_l)
 
         cols = ("time", "title", "memo", "state")
-        self.tree = ttk.Treeview(right, columns=cols, show="headings", height=10)
+        self.tree = ttk.Treeview(right, columns=cols, show="headings", height=10,
+                                 selectmode="extended")
         for col, text, w in (("time", "시간", 55), ("title", "제목", 130),
                              ("memo", "메모", 170), ("state", "상태", 70)):
             self.tree.heading(col, text=text)
@@ -727,7 +791,7 @@ class App(tk.Tk):
                 ent = ttk.Entry(form, textvariable=var, width=30)
             ent.grid(row=i, column=1, padx=4, pady=2, sticky="ew")
             if label in ("제목", "메모"):
-                ent.bind("<FocusIn>", lambda e: self.after(40, set_hangul_mode))
+                ent.bind("<FocusIn>", lambda e: self.after(40, lambda: set_hangul_mode(self)))
             self.entries.append(ent)
         self.ent_time, self.ent_remind = self.entries[2], self.entries[3]
         ttk.Checkbutton(form, text="알림 사용 (체크 시 시간 입력, 미래 일정만 알림)",
@@ -752,6 +816,12 @@ class App(tk.Tk):
         ttk.Checkbutton(right, text="제목 표시", style="V.TCheckbutton",
                         variable=self.var_show_titles,
                         command=self.on_toggle_titles).pack(anchor="w", pady=(0, 4))
+
+        self.var_fixed_h = tk.BooleanVar(value=self.settings.get("fixed_height", False))
+        self.cal.fixed_height = self.var_fixed_h.get()
+        ttk.Checkbutton(right, text="날짜 세로크기 유지", style="V.TCheckbutton",
+                        variable=self.var_fixed_h,
+                        command=self.on_toggle_fixed_h).pack(anchor="w", pady=(0, 4))
 
         name = self.settings.get("theme", DEFAULT_THEME)
         self.apply_theme(name if name in THEMES else DEFAULT_THEME, save=False)
@@ -1170,6 +1240,15 @@ class App(tk.Tk):
         except Exception:
             pass
 
+    def on_toggle_fixed_h(self):
+        self.cal.fixed_height = self.var_fixed_h.get()
+        self.settings["fixed_height"] = self.var_fixed_h.get()
+        save_settings(self.settings)
+        try:
+            self.cal._display_calendar()
+        except Exception:
+            pass
+
     def on_toggle_month_move(self):
         self.cal.allow_month_move = self.var_month_move.get()
         self.settings["month_move"] = self.var_month_move.get()
@@ -1211,6 +1290,8 @@ class App(tk.Tk):
         sel = self.tree.selection()
         if not sel:
             return messagebox.showinfo("수정", "수정할 일정을 목록에서 선택하세요.")
+        if len(sel) > 1:
+            return messagebox.showinfo("수정", "수정은 일정을 한 건만 선택했을 때 가능합니다.")
         eid = int(sel[0])
         with db() as c:
             ev = c.execute("SELECT * FROM events WHERE id=?", (eid,)).fetchone()
@@ -1239,14 +1320,17 @@ class App(tk.Tk):
         sel = self.tree.selection()
         if not sel:
             return
-        eid = int(sel[0])
-        if not messagebox.askyesno("삭제", "선택한 일정을 삭제할까요?"):
+        ids = [int(i) for i in sel]
+        msg = ("선택한 일정을 삭제할까요?" if len(ids) == 1
+               else f"선택한 일정 {len(ids)}건을 모두 삭제할까요?")
+        if not messagebox.askyesno("삭제", msg):
             return
-        delete_event(eid)
-        if self.editing_id == eid:
-            self.end_edit()
-        if scheduler.get_job(f"ev{eid}"):
-            scheduler.remove_job(f"ev{eid}")
+        for eid in ids:
+            delete_event(eid)
+            if self.editing_id == eid:
+                self.end_edit()
+            if scheduler.get_job(f"ev{eid}"):
+                scheduler.remove_job(f"ev{eid}")
         self.refresh_marks()
         self.refresh_list()
 

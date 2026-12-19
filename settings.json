@@ -2,8 +2,8 @@
   "theme": "블랙",
   "colors": {
     "today": "#808080",
-    "selected": "#c0c0c0",
-    "event": "#408080",
+    "selected": "#004000",
+    "event": "#003162",
     "title": "#d1d1d1"
   },
   "next_month_move": true,
@@ -12,5 +12,6 @@
   "title_gap": 4,
   "title_size": 8,
   "panel_visible": true,
-  "title_align": "left"
+  "title_align": "left",
+  "fixed_height": true
 }
