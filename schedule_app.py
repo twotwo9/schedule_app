@@ -1338,7 +1338,7 @@ class App(tk.Tk):
     def apply_titlebar(self):
         bg = self.settings.get("titlebar_bg")
         fg = self.settings.get("titlebar_fg")
-        for w in (self, self.settings_win):
+        for w in (self, self.settings_win, getattr(self, "quick_win", None)):
             try:
                 if w is not None and w.winfo_exists():
                     set_titlebar_color(w, bg, fg)
@@ -1903,6 +1903,8 @@ class App(tk.Tk):
                 win.geometry(f"+{win.winfo_x()}+{max(wt, win.winfo_y() - over)}")
         except tk.TclError:
             pass
+        set_titlebar_color(win, self.settings.get("titlebar_bg"),
+                           self.settings.get("titlebar_fg"))
         win.lift()
         win.focus_force()
         e_title.focus_set()
