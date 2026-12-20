@@ -4,14 +4,15 @@
     "today": "#666666",
     "selected": "#003900",
     "event": "#003162",
-    "title": "#d1d1d1"
+    "title": "#c0c0c0",
+    "weekday": "#c0c0c0"
   },
   "next_month_move": true,
   "month_move": false,
   "show_titles": true,
   "title_gap": 4,
   "title_size": 8,
-  "panel_visible": true,
+  "panel_visible": false,
   "title_align": "left",
   "fixed_height": true,
   "titlebar_bg": "#404040",

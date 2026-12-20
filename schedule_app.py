@@ -72,6 +72,7 @@ TODAY_DEFAULT = {"라이트": "#ffd180", "다크": "#9a6700", "블랙": "#9a6700
 NUM_DEFAULT = {"라이트": "#bbdefb", "다크": "#37506b", "블랙": "#2a3f5a",
                "세피아": "#d2b48c", "네이비": "#2f4a7d", "연녹색": "#b7dcb0"}
 COLOR_ITEMS = (("event", "일정이 있는 날"),
+               ("weekday", "평일 날짜 숫자"),
                ("daynum", "제목 있는 날의 숫자 배경"),
                ("title", "달력 칸 제목 글자색"),
                ("today", "오늘 날짜"),
@@ -547,7 +548,7 @@ class WeekendCalendar(Calendar):
                                     padding=(tx, badge_h + self.title_gap, tx, 0))
                     badge = self._get_badge(label)
                     num_fg = (T["sun"] if col == 0 else T["sat"] if col == 6
-                              else T.get("num_fg", "#000000"))
+                              else (T.get("weekday_fg") or T.get("num_fg", "#000000")))
                     badge.configure(text=str(day), bg=T.get("num_bg", "#bbdefb"),
                                     fg=num_fg,
                                     anchor=ANCHOR_MID[self.num_align],
@@ -570,6 +571,33 @@ class WeekendCalendar(Calendar):
                                         font=self._f0)
                     if badge is not None:
                         badge.place_forget()
+
+    def _paint_day_colors(self):
+        """이번 달 날짜 숫자 색: 일=빨강, 토=초록, 평일=설정색(없으면 기본 글자색).
+        오늘 날짜도 같은 규칙을 따라 숫자 색이 바뀌지 않음"""
+        weekday = T.get("weekday_fg")
+        for week in self._calendar:
+            for col, label in enumerate(week):
+                try:
+                    if str(label.cget("style")).startswith("sel"):
+                        continue
+                    day = self._day_of(label)
+                    if self._month_offset(label, day) != 0:
+                        continue
+                    d = self.date(self._date.year, self._date.month, day)
+                except (ValueError, tk.TclError):
+                    continue
+                if col == 0:
+                    fg = T["sun"]
+                elif col == 6:
+                    fg = T["sat"]
+                elif weekday:
+                    fg = weekday
+                elif self.marks.get(d) == "today":
+                    fg = T["fg"]
+                else:
+                    continue
+                label.configure(foreground=fg)
 
     def _apply_title_color(self):
         fg = T.get("title_fg")
@@ -633,7 +661,9 @@ class WeekendCalendar(Calendar):
                     tag = self.marks.get(self.date(year, month, day))
                 except ValueError:
                     continue
-                if tag:
+                if tag == "today":
+                    label.configure(background=T["today"])   # 숫자 색은 바꾸지 않음
+                elif tag:
                     bg, fg = self._mark_colors(tag)
                     label.configure(background=bg, foreground=fg)
 
@@ -796,6 +826,10 @@ class WeekendCalendar(Calendar):
                     else:
                         continue
                     label.configure(foreground=fg)
+        except Exception:
+            pass
+        try:
+            self._paint_day_colors()
         except Exception:
             pass
         try:
@@ -1154,6 +1188,7 @@ class App(tk.Tk):
         T["num_bg"] = c.get("daynum") or NUM_DEFAULT.get(name, "#bbdefb")
         T["num_fg"] = contrast(T["num_bg"])
         T["title_fg"] = c.get("title") or ""
+        T["weekday_fg"] = c.get("weekday") or ""
         T["event_custom"] = bool(c.get("event"))
         if c.get("event"):
             T["mark_bg"] = c["event"]
@@ -1162,7 +1197,8 @@ class App(tk.Tk):
     def current_color(self, key):
         return {"event": T["mark_bg"], "today": T["today"],
                 "selected": T["sel_bg"], "daynum": T["num_bg"],
-                "title": T["title_fg"] or T["fg"]}[key]
+                "title": T["title_fg"] or T["fg"],
+                "weekday": T["weekday_fg"] or T["fg"]}[key]
 
     def refresh_swatches(self):
         for key, sw in self.swatches.items():
