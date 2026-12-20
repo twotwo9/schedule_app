@@ -839,7 +839,7 @@ def make_calendar(parent):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("일정 기록 / 관리")
+        self.title("< 일정 기록 / 관리 >     ## 동대문구청 치수과 출장소 ##     [2026.12.19개발]      ** Designed by PDY **")
         self.geometry("1000x640")
         self.settings = load_settings()
         self.restore_geometry()
