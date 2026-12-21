@@ -1,16 +1,13 @@
 import os
 import sys
 import json
-import queue
 import sqlite3
 import datetime as dt
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk, messagebox, colorchooser
 
-import requests
 from tkcalendar import Calendar
-from apscheduler.schedulers.background import BackgroundScheduler
 
 try:
     from korean_lunar_calendar import KoreanLunarCalendar
@@ -22,8 +19,6 @@ BASE_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
             else os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(BASE_DIR, "schedule.db")
 SETTINGS_PATH = os.path.join(BASE_DIR, "settings.json")
-BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 FMT = "%Y-%m-%d %H:%M"
 ARROW_W, ARROW_H = 6, 11   # 패널 접기/펴기 화살표 크기(px) - 좌우 동일
 ALIGN_KO = {"left": "왼쪽", "center": "가운데", "right": "오른쪽"}
@@ -83,17 +78,6 @@ DEFAULT_REASONS = ["특별휴가", "수방휴가", "제설휴가", "연차휴가
                    "생일휴가", "돌봄휴가", "건강검진", "경조사"]
 
 
-def check_end(event_dt, end):
-    """종료 시간 검증(HH:MM, 시작 시간 이후). 비어 있으면 빈 문자열"""
-    end = (end or "").strip()
-    if not end:
-        return ""
-    t = dt.datetime.strptime(end, "%H:%M")
-    if t.time() < event_dt.time():
-        raise ValueError
-    return t.strftime("%H:%M")
-
-
 def load_reasons():
     """부재중 사유 목록: absence_reasons.txt (한 줄에 하나, #은 주석). 없으면 기본값으로 생성"""
     if not os.path.exists(REASONS_PATH):
@@ -114,6 +98,32 @@ def load_reasons():
         except OSError:
             break
     return list(DEFAULT_REASONS)
+
+
+def check_end(event_dt, end, has_time):
+    """종료 시간 검증(HH:MM, 시작 시간 이후). 비어 있으면 빈 문자열"""
+    end = (end or "").strip()
+    if not end:
+        return ""
+    if not has_time:
+        raise ValueError
+    t = dt.datetime.strptime(end, "%H:%M")
+    if t.time() < event_dt.time():
+        raise ValueError
+    return t.strftime("%H:%M")
+
+
+def make_time_row(parent, row, v_start, v_end):
+    """'시간  [시작] ~ [종료]' 한 줄 (~ 양쪽 간격 동일)"""
+    ttk.Label(parent, text="시간").grid(row=row, column=0, sticky="w", padx=4, pady=2)
+    fr = ttk.Frame(parent)
+    fr.grid(row=row, column=1, columnspan=3, sticky="w", padx=4, pady=2)
+    a = ttk.Combobox(fr, textvariable=v_start, values=TIME_VALUES, width=9, height=12)
+    a.pack(side="left")
+    ttk.Label(fr, text="~").pack(side="left", padx=10)
+    b = ttk.Combobox(fr, textvariable=v_end, values=TIME_VALUES, width=9, height=12)
+    b.pack(side="left")
+    return a, b
 
 
 def set_titlebar_color(win, bg=None, fg=None):
@@ -315,7 +325,6 @@ def save_settings(data):
         pass
 
 
-popup_queue = queue.Queue()
 
 
 # ---------- DB ----------
@@ -346,22 +355,21 @@ def init_db():
             c.execute("ALTER TABLE events ADD COLUMN reason TEXT DEFAULT ''")
 
 
-def add_event(title, event_dt, remind_min, memo, alert, reason="", end_time=""):
+def add_event(title, event_dt, memo, has_time, reason="", end_time=""):
     with db() as c:
         cur = c.execute(
             "INSERT INTO events (title, event_dt, remind_min, memo, alert, reason, end_time) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (title, event_dt.strftime(FMT), remind_min, memo, int(alert), reason, end_time))
+            "VALUES (?,?,0,?,?,?,?)",
+            (title, event_dt.strftime(FMT), memo, int(has_time), reason, end_time))
         return cur.lastrowid
 
 
-def update_event(event_id, title, event_dt, remind_min, memo, alert, reason="", end_time=""):
+def update_event(event_id, title, event_dt, memo, has_time, reason="", end_time=""):
     with db() as c:
         c.execute(
-            "UPDATE events SET title=?, event_dt=?, remind_min=?, memo=?, "
-            "alert=?, reason=?, end_time=?, notified=0 WHERE id=?",
-            (title, event_dt.strftime(FMT), remind_min, memo, int(alert), reason,
-             end_time, event_id))
+            "UPDATE events SET title=?, event_dt=?, memo=?, alert=?, reason=?, "
+            "end_time=? WHERE id=?",
+            (title, event_dt.strftime(FMT), memo, int(has_time), reason, end_time, event_id))
 
 
 def delete_event(event_id):
@@ -380,62 +388,6 @@ def all_events():
     with db() as c:
         return c.execute(
             "SELECT id, title, event_dt, reason FROM events ORDER BY event_dt, id").fetchall()
-
-
-# ---------- 알림 ----------
-def send_telegram(text):
-    if not BOT_TOKEN or not CHAT_ID:
-        return False
-    try:
-        r = requests.post(
-            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-            data={"chat_id": CHAT_ID, "text": text}, timeout=10)
-        return r.ok
-    except requests.RequestException:
-        return False
-
-
-def notify_job(event_id):
-    with db() as c:
-        ev = c.execute(
-            "SELECT * FROM events WHERE id=? AND notified=0 AND alert=1",
-            (event_id,)).fetchone()
-        if not ev:
-            return
-        msg = f"📅 일정 알림\n{ev['title']}\n시간: {ev['event_dt']}"
-        if ev["end_time"]:
-            msg += f" ~ {ev['end_time']}"
-        if ev["reason"]:
-            msg += f"\n사유: {ev['reason']}"
-        if ev["memo"]:
-            msg += f"\n메모: {ev['memo']}"
-        send_telegram(msg)
-        popup_queue.put(msg)
-        c.execute("UPDATE events SET notified=1 WHERE id=?", (event_id,))
-
-
-scheduler = BackgroundScheduler()
-
-
-def schedule_event(event_id, event_dt, remind_min):
-    now = dt.datetime.now()
-    if event_dt <= now:
-        return
-    remind_at = event_dt - dt.timedelta(minutes=remind_min)
-    if remind_at <= now:
-        remind_at = now + dt.timedelta(seconds=2)
-    scheduler.add_job(
-        notify_job, "date", run_date=remind_at, args=[event_id],
-        id=f"ev{event_id}", replace_existing=True, misfire_grace_time=3600)
-
-
-def restore_jobs():
-    with db() as c:
-        rows = c.execute(
-            "SELECT * FROM events WHERE notified=0 AND alert=1").fetchall()
-    for r in rows:
-        schedule_event(r["id"], dt.datetime.strptime(r["event_dt"], FMT),
-                       r["remind_min"])
 
 
 # ---------- 달력 (일요일 시작, 일/토 색상) ----------
@@ -963,11 +915,11 @@ class App(tk.Tk):
             right.pack_forget()
             self.btn_panel.configure(image=self.arrow_l)
 
-        cols = ("no", "time", "reason", "title", "memo")
+        cols = ("no", "time", "title", "reason", "memo")
         self.tree = ttk.Treeview(right, columns=cols, show="headings", height=10,
                                  selectmode="extended")
         for col, text, w in (("no", "연번", 40), ("time", "시간", 95),
-                             ("reason", "사유", 75), ("title", "제목", 100),
+                             ("title", "제목", 100), ("reason", "사유", 75),
                              ("memo", "메모", 130)):
             self.tree.heading(col, text=text)
             self.tree.column(col, width=w, anchor="center")
@@ -992,49 +944,31 @@ class App(tk.Tk):
         form = self.form = ttk.LabelFrame(right, text="일정 추가 (선택한 날짜)")
         form.pack(fill="x", pady=8)
         self.var_title = tk.StringVar()
-        self.var_time = tk.StringVar(value="09:00")
+        self.var_time = tk.StringVar()
         self.var_memo = tk.StringVar()
-        self.var_end = tk.StringVar(value="")
-        self.var_alert = tk.BooleanVar(value=False)
-        rows = (("제목", self.var_title), ("메모", self.var_memo),
-                ("시간", self.var_time), ("~", self.var_end))
-        form.columnconfigure(1, weight=1)
-        form.columnconfigure(3, weight=1)
-        self.entries = []
-        for i, (label, var) in enumerate(rows):
-            if label == "~":
-                row, lcol, ecol, span = 2, 2, 3, 1      # 시간 오른쪽
-            else:
-                row, lcol, ecol, span = min(i, 2), 0, 1, (1 if i == 0 else 3 if i == 1 else 1)
-            ttk.Label(form, text=label).grid(row=row, column=lcol, sticky="w",
-                                             padx=4, pady=2)
-            if label.startswith("시간"):
-                ent = ttk.Combobox(form, textvariable=var, values=TIME_VALUES,
-                                   width=9, height=12)
-            elif label == "~":
-                ent = ttk.Combobox(form, textvariable=var, values=TIME_VALUES,
-                                   width=9, height=12)
-            else:
-                ent = ttk.Entry(form, textvariable=var, width=30)
-            ent.grid(row=row, column=ecol, columnspan=span, padx=4, pady=2, sticky="ew")
-            if label in ("제목", "메모"):
-                ent.bind("<FocusIn>", lambda e: self.after(40, lambda: set_hangul_mode(self)))
-            self.entries.append(ent)
+        self.var_end = tk.StringVar()
         self.var_reason = tk.StringVar()
+        form.columnconfigure(1, weight=1)
+        ttk.Label(form, text="제목").grid(row=0, column=0, sticky="w", padx=4, pady=2)
+        e_title = ttk.Entry(form, textvariable=self.var_title, width=30)
+        e_title.grid(row=0, column=1, padx=4, pady=2, sticky="ew")
         ttk.Label(form, text="사유").grid(row=0, column=2, sticky="w", padx=4, pady=2)
         self.cb_reason = ttk.Combobox(
             form, textvariable=self.var_reason, values=load_reasons(), width=9, height=10,
             postcommand=lambda: self.cb_reason.configure(values=load_reasons()))
         self.cb_reason.grid(row=0, column=3, padx=4, pady=2, sticky="ew")
-        self.ent_time, self.ent_end = self.entries[2], self.entries[3]
+        ttk.Label(form, text="메모").grid(row=1, column=0, sticky="w", padx=4, pady=2)
+        e_memo = ttk.Entry(form, textvariable=self.var_memo, width=30)
+        e_memo.grid(row=1, column=1, columnspan=3, padx=4, pady=2, sticky="ew")
+        self.ent_time, self.ent_end = make_time_row(form, 2, self.var_time, self.var_end)
+        self.entries = [e_title, e_memo, self.ent_time, self.ent_end]
+        for ent in (e_title, e_memo):
+            ent.bind("<FocusIn>", lambda e: self.after(40, lambda: set_hangul_mode(self)))
         for idx in (0, 1, 2):
             for key in ("<Return>", "<KP_Enter>"):
                 self.entries[idx].bind(key, lambda e, i=idx: self.on_field_enter(i))
-        ttk.Checkbutton(form, text="알림 사용 (체크 시 시간 입력, 미래 일정만 알림)",
-                        style="V.TCheckbutton", variable=self.var_alert,
-                        command=self.on_toggle_alert).grid(row=3, column=0, columnspan=4)
         btns = ttk.Frame(form)
-        btns.grid(row=4, column=0, columnspan=4, pady=6)
+        btns.grid(row=3, column=0, columnspan=4, pady=6)
         self.btn_add = ttk.Button(btns, text="등록", command=self.on_add)
         self.btn_add.pack(side="left", padx=2)
         self.btn_cancel = ttk.Button(btns, text="수정 취소", command=self.end_edit)
@@ -1079,9 +1013,8 @@ class App(tk.Tk):
 
         name = self.settings.get("theme", DEFAULT_THEME)
         self.apply_theme(name if name in THEMES else DEFAULT_THEME, save=False)
-        self.on_toggle_alert()
         self.refresh_list()
-        self.after(1000, self.poll_popups)
+        self.after(1000, self.poll_day_rollover)
         self.bind_all("<Button-1>", self.on_global_click, add="+")
         self.bind_all("<Double-Button-1>", self.on_global_double, add="+")
         self.bind_all("<Button-1>", self.on_day_click, add="+")
@@ -1605,9 +1538,8 @@ class App(tk.Tk):
 
         tab_info = ttk.Frame(nb, padding=12)
         nb.add(tab_info, text="정보")
-        tg = "설정됨" if (BOT_TOKEN and CHAT_ID) else "미설정 (PC 팝업만 동작)"
         for text in (f"DB 파일:\n{DB_PATH}", f"설정 파일:\n{SETTINGS_PATH}",
-                     f"텔레그램 알림: {tg}"):
+                     f"사유 목록 파일:\n{REASONS_PATH}"):
             ttk.Label(tab_info, text=text, wraplength=320, justify="left").pack(
                 anchor="w", pady=6)
 
@@ -1657,20 +1589,8 @@ class App(tk.Tk):
         self.tree.delete(*self.tree.get_children())
         for n, r in enumerate(events_on(self.cal.get_date()), 1):
             self.tree.insert("", "end", iid=str(r["id"]), values=(
-                n, self.time_label(r), r["reason"] or "", r["title"], r["memo"] or ""))
+                n, self.time_label(r), r["title"], r["reason"] or "", r["memo"] or ""))
         self.after_idle(self.update_tree_lines)
-
-    def on_toggle_alert(self):
-        if self.var_alert.get():
-            self.ent_time.configure(state="normal")
-            self.ent_end.configure(state="normal")
-            if not self.var_time.get().strip():
-                self.var_time.set("09:00")
-        else:
-            self.var_time.set("")
-            self.var_end.set("")
-            self.ent_time.configure(state="disabled")
-            self.ent_end.configure(state="disabled")
 
     @staticmethod
     def time_label(r):
@@ -1751,33 +1671,27 @@ class App(tk.Tk):
         title = self.var_title.get().strip()
         if not title:
             return messagebox.showwarning("입력 오류", "제목을 입력하세요.")
-        use_alert = self.var_alert.get()
-        time_str = self.var_time.get().strip() if use_alert else "00:00"
+        start = self.var_time.get().strip()
+        has_time = bool(start)
         try:
             event_dt = dt.datetime.strptime(
-                f"{self.cal.get_date()} {time_str}", FMT)
-            remind = 0
-            end_time = check_end(event_dt, self.var_end.get()) if use_alert else ""
+                f"{self.cal.get_date()} {start or '00:00'}", FMT)
+            end_time = check_end(event_dt, self.var_end.get(), has_time)
         except ValueError:
             return messagebox.showwarning(
-                "입력 오류", "시간은 HH:MM 형식으로, 종료 시간은 시작 시간 이후로 입력하세요.")
+                "입력 오류",
+                "시간은 HH:MM 형식으로 입력하고, 종료 시간은 시작 시간 이후로 입력하세요.")
 
         memo = self.var_memo.get().strip()
+        reason = self.var_reason.get().strip()
         if self.editing_id is not None:
-            eid = self.editing_id
-            update_event(eid, title, event_dt, remind, memo, use_alert,
-                         self.var_reason.get().strip(), end_time)
-            if scheduler.get_job(f"ev{eid}"):
-                scheduler.remove_job(f"ev{eid}")
+            update_event(self.editing_id, title, event_dt, memo, has_time, reason, end_time)
             self.end_edit()
         else:
-            eid = add_event(title, event_dt, remind, memo, use_alert,
-                            self.var_reason.get().strip(), end_time)
-        if use_alert:
-            schedule_event(eid, event_dt, remind)
-        self.var_reason.set("")
+            add_event(title, event_dt, memo, has_time, reason, end_time)
         self.var_title.set("")
         self.var_memo.set("")
+        self.var_reason.set("")
         self.refresh_marks()
         self.refresh_list()
 
@@ -1856,41 +1770,22 @@ class App(tk.Tk):
         except tk.TclError:
             pass
         v_title, v_memo = tk.StringVar(), tk.StringVar()
-        v_time, v_end = tk.StringVar(value="09:00"), tk.StringVar()
-        v_alert = tk.BooleanVar(value=False)
+        v_time, v_end, v_reason = tk.StringVar(), tk.StringVar(), tk.StringVar()
         f = ttk.Frame(win, padding=10)
         f.pack(fill="both", expand=True)
         f.columnconfigure(1, weight=1)
-        f.columnconfigure(3, weight=1)
-        ttk.Label(f, text="제목").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Label(f, text="제목").grid(row=0, column=0, sticky="w", padx=4, pady=2)
         e_title = ttk.Entry(f, textvariable=v_title, width=20)
         e_title.grid(row=0, column=1, sticky="ew", padx=4, pady=2)
-        v_reason = tk.StringVar()
-        ttk.Label(f, text="사유").grid(row=0, column=2, sticky="w", pady=2)
+        ttk.Label(f, text="사유").grid(row=0, column=2, sticky="w", padx=4, pady=2)
         c_reason = ttk.Combobox(
             f, textvariable=v_reason, values=load_reasons(), width=9, height=10,
             postcommand=lambda: c_reason.configure(values=load_reasons()))
         c_reason.grid(row=0, column=3, sticky="ew", padx=4, pady=2)
-        ttk.Label(f, text="메모").grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Label(f, text="메모").grid(row=1, column=0, sticky="w", padx=4, pady=2)
         e_memo = ttk.Entry(f, textvariable=v_memo, width=34)
         e_memo.grid(row=1, column=1, columnspan=3, sticky="ew", padx=4, pady=2)
-        ttk.Label(f, text="시간").grid(row=2, column=0, sticky="w", pady=2)
-        c_time = ttk.Combobox(f, textvariable=v_time, values=TIME_VALUES,
-                              width=9, height=12, state="disabled")
-        c_time.grid(row=2, column=1, sticky="ew", padx=4, pady=2)
-        ttk.Label(f, text="~").grid(row=2, column=2, sticky="w", pady=2)
-        c_rem = ttk.Combobox(f, textvariable=v_end, values=TIME_VALUES,
-                             width=9, height=12, state="disabled")
-        c_rem.grid(row=2, column=3, sticky="ew", padx=4, pady=2)
-
-        def toggle():
-            st = "normal" if v_alert.get() else "disabled"
-            c_time.configure(state=st)
-            c_rem.configure(state=st)
-
-        ttk.Checkbutton(f, text="알림 사용", style="V.TCheckbutton",
-                        variable=v_alert, command=toggle).grid(
-            row=3, column=0, columnspan=4, pady=(4, 0))
+        c_time, c_end = make_time_row(f, 2, v_time, v_end)
 
         def close(_e=None):
             self.quick_win = None
@@ -1901,33 +1796,30 @@ class App(tk.Tk):
             if not title:
                 messagebox.showwarning("입력 오류", "제목을 입력하세요.", parent=win)
                 return
-            use_alert = v_alert.get()
+            start = v_time.get().strip()
             try:
-                t = v_time.get().strip() if use_alert else "00:00"
-                event_dt = dt.datetime.strptime(f"{date_str} {t}", FMT)
-                remind = 0
-                end_time = check_end(event_dt, v_end.get()) if use_alert else ""
+                event_dt = dt.datetime.strptime(f"{date_str} {start or '00:00'}", FMT)
+                end_time = check_end(event_dt, v_end.get(), bool(start))
             except ValueError:
                 messagebox.showwarning(
-                    "입력 오류", "시간은 HH:MM 형식으로, 종료 시간은 시작 시간 이후로 입력하세요.",
+                    "입력 오류",
+                    "시간은 HH:MM 형식으로 입력하고, 종료 시간은 시작 시간 이후로 입력하세요.",
                     parent=win)
                 return
-            eid = add_event(title, event_dt, remind, v_memo.get().strip(), use_alert,
-                            v_reason.get().strip(), end_time)
-            if use_alert:
-                schedule_event(eid, event_dt, remind)
+            add_event(title, event_dt, v_memo.get().strip(), bool(start),
+                      v_reason.get().strip(), end_time)
             close()
             self.refresh_marks()
             self.refresh_list()
 
         bt = ttk.Frame(f)
-        bt.grid(row=4, column=0, columnspan=4, pady=(8, 0))
+        bt.grid(row=3, column=0, columnspan=4, pady=(8, 0))
         ttk.Button(bt, text="등록", command=submit).pack(side="left", padx=3)
         ttk.Button(bt, text="닫기", command=close).pack(side="left", padx=3)
         e_title.bind("<Return>", lambda e: e_memo.focus_set())
-        e_memo.bind("<Return>", lambda e: (c_time.focus_set() if v_alert.get() else submit()))
-        c_time.bind("<Return>", lambda e: c_rem.focus_set())
-        c_rem.bind("<Return>", submit)
+        e_memo.bind("<Return>", lambda e: c_time.focus_set())
+        c_time.bind("<Return>", lambda e: c_end.focus_set())
+        c_end.bind("<Return>", submit)
         win.bind("<Escape>", close)
         win.protocol("WM_DELETE_WINDOW", close)
         for e in (e_title, e_memo):
@@ -2030,11 +1922,9 @@ class App(tk.Tk):
         self.var_title.set(ev["title"])
         self.var_memo.set(ev["memo"] or "")
         self.var_reason.set(ev["reason"] or "")
-        self.var_end.set(ev["end_time"] or "")
         has_time = bool(ev["alert"]) or ev["event_dt"][11:] != "00:00"
-        self.var_alert.set(has_time)
         self.var_time.set(ev["event_dt"][11:] if has_time else "")
-        self.on_toggle_alert()
+        self.var_end.set(ev["end_time"] or "")
         self.btn_add.configure(text="수정 저장")
         self.btn_cancel.pack(side="left", padx=2)
         self.focus_title_end()
@@ -2057,19 +1947,16 @@ class App(tk.Tk):
         """수정 중 다른 날짜를 선택하면 수정을 취소하고 입력칸을 초기화"""
         if getattr(self, "editing_id", None) is not None:
             self.end_edit()
-            self.var_time.set("09:00")
-            self.var_end.set("")
-            self.var_alert.set(False)
-            self.on_toggle_alert()
         self.refresh_list()
 
     def end_edit(self):
         self.editing_id = None
-        self.var_reason.set("")
         self.var_title.set("")
         self.var_memo.set("")
+        self.var_reason.set("")
+        self.var_time.set("")
+        self.var_end.set("")
         self.btn_add.configure(text="등록")
-        self.on_toggle_alert()
         self.btn_cancel.pack_forget()
 
     def on_delete(self):
@@ -2085,63 +1972,19 @@ class App(tk.Tk):
             delete_event(eid)
             if self.editing_id == eid:
                 self.end_edit()
-            if scheduler.get_job(f"ev{eid}"):
-                scheduler.remove_job(f"ev{eid}")
         self.refresh_marks()
         self.refresh_list()
 
-    def show_alert(self, msg):
-        """항상 맨 앞에 뜨는 알림창 (메인 창이 최소화돼도 표시)"""
-        win = tk.Toplevel(self)
-        win.title("일정 알림")
-        win.configure(bg=T["bg"])
-        win.resizable(False, False)
-        ttk.Label(win, text=msg, justify="left", wraplength=360,
-                  padding=20).pack()
-        ttk.Button(win, text="확인", command=win.destroy).pack(pady=(0, 14))
-        win.bind("<Return>", lambda e: win.destroy())
-        win.update_idletasks()
-        x = (win.winfo_screenwidth() - win.winfo_reqwidth()) // 2
-        y = (win.winfo_screenheight() - win.winfo_reqheight()) // 3
-        win.geometry(f"+{x}+{y}")
-        win.attributes("-topmost", True)
-        win.deiconify()
-        win.lift()
-        try:
-            win.focus_force()
-        except tk.TclError:
-            pass
-
-        def keep_front():
-            if win.winfo_exists():
-                win.attributes("-topmost", True)
-                win.lift()
-                win.after(1000, keep_front)
-        win.after(1000, keep_front)
-
-    def poll_popups(self):
+    def poll_day_rollover(self):
         if self._marked_day != dt.date.today():
             self.refresh_marks()
-        try:
-            while True:
-                msg = popup_queue.get_nowait()
-                self.bell()
-                self.show_alert(msg)
-                self.refresh_list()
-        except queue.Empty:
-            pass
-        self.after(1000, self.poll_popups)
+        self.after(1000, self.poll_day_rollover)
 
 
 def main():
     init_db()
-    scheduler.start()
-    restore_jobs()
     app = App()
-    try:
-        app.mainloop()
-    finally:
-        scheduler.shutdown(wait=False)
+    app.mainloop()
 
 
 if __name__ == "__main__":
