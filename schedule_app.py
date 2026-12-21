@@ -113,6 +113,14 @@ def check_end(event_dt, end, has_time):
     return t.strftime("%H:%M")
 
 
+def time_text(event_dt_str, alert, end_time):
+    """'09:00~11:00' 형태의 시간 문자열 (시간 없으면 빈 문자열)"""
+    t = event_dt_str[11:]
+    if not alert and t == "00:00":
+        return ""
+    return f"{t}~{end_time}" if end_time else t
+
+
 def make_time_row(parent, row, v_start, v_end):
     """'시간  [시작] ~ [종료]' 한 줄 (~ 양쪽 간격 동일)"""
     ttk.Label(parent, text="시간").grid(row=row, column=0, sticky="w", padx=4, pady=2)
@@ -387,7 +395,7 @@ def events_on(date_str):
 def all_events():
     with db() as c:
         return c.execute(
-            "SELECT id, title, event_dt, reason FROM events ORDER BY event_dt, id").fetchall()
+            "SELECT id, title, event_dt, reason, end_time, alert FROM events ORDER BY event_dt, id").fetchall()
 
 
 # ---------- 달력 (일요일 시작, 일/토 색상) ----------
@@ -495,6 +503,8 @@ class WeekendCalendar(Calendar):
         badge_h = tkfont.nametofont("TkDefaultFont").metrics("linespace")
         tfont = self._title_font_obj()
         max_chars = self._title_chars()
+        self._cell_px = self._cell_width_px()
+        self._fit_font = tfont or tkfont.nametofont("TkDefaultFont")
         fixed = self.fixed_height and self.show_titles
         tl_h = (tfont or tkfont.nametofont("TkDefaultFont")).metrics("linespace")
         nlines = self._fixed_lines(badge_h, tl_h) if fixed else FIXED_LINES
@@ -529,7 +539,8 @@ class WeekendCalendar(Calendar):
                 except ValueError:
                     pass
                 if names:
-                    lines = [self._fit_line(t, rs, max_chars) for t, rs in names]
+                    lines = [self._fit_line(t, sf, max_chars, self._fit_px_args(0 if self.title_align == "center" else 4))
+                             for t, sf in names]
                     if fixed:
                         if len(lines) > nlines:
                             extra = len(lines) - (nlines - 1)
@@ -775,16 +786,42 @@ class WeekendCalendar(Calendar):
         except Exception:
             pass
 
+    def _cell_width_px(self):
+        """달력 날짜 칸의 실제 가로 폭(px). 아직 배치 전이면 0"""
+        try:
+            self.update_idletasks()
+            w = max(l.winfo_width() for l in self._calendar[0])
+            return w if w > 30 else 0
+        except Exception:
+            return 0
+
+    def _fit_px_args(self, pad):
+        if not getattr(self, "_cell_px", 0):
+            return None
+        return (self._fit_font, self._cell_px - 2 * pad - 4)
+
     @staticmethod
-    def _fit_line(title, reason, max_chars):
-        """제목 + 한 칸 띄우고 사유. 길면 제목을 줄이고 사유는 유지"""
-        if not reason:
+    def _fit_line(title, suffix, max_chars, px=None):
+        """제목 + 한 칸 띄우고 (사유, 없으면 시작~끝 시간). 길면 제목만 줄이고 뒷부분은 유지.
+        px=(폰트, 사용 가능 폭)이면 실제 글자 폭으로 계산해 칸을 최대한 채움"""
+        if px:
+            font, avail = px
+            full = f"{title} {suffix}" if suffix else title
+            if font.measure(full) <= avail:
+                return full
+            tail = f" {suffix}" if suffix else ""
+            for n in range(len(title) - 1, 0, -1):
+                cand = title[:n] + "…" + tail
+                if font.measure(cand) <= avail:
+                    return cand
+            return title[:1] + "…" + tail
+        if not suffix:
             return title if len(title) <= max_chars else title[:max_chars] + "…"
-        if len(title) + 1 + len(reason) <= max_chars:
-            return f"{title} {reason}"
-        keep = max(1, max_chars - len(reason) - 1)
+        if len(title) + 1 + len(suffix) <= max_chars:
+            return f"{title} {suffix}"
+        keep = max(1, max_chars - len(suffix) - 1)
         t = title if len(title) <= keep else title[:keep] + "…"
-        return f"{t} {reason}"
+        return f"{t} {suffix}"
 
     def _title_chars(self):
         width = self.winfo_width()
@@ -1572,7 +1609,8 @@ class App(tk.Tk):
             else:
                 tag = "has_sat" if wd == 5 else "has_sun" if wd == 6 else "has"
             marks[d] = tag
-            titles.setdefault(d, []).append((r["title"], r["reason"] or ""))
+            titles.setdefault(d, []).append((r["title"], r["reason"] or time_text(
+                r["event_dt"], r["alert"], r["end_time"])))
             self.cal.calevent_create(d, r["title"], tag)
         marks[today] = "today"
         if not has_today:
@@ -1594,10 +1632,7 @@ class App(tk.Tk):
 
     @staticmethod
     def time_label(r):
-        t = r["event_dt"][11:]
-        if not r["alert"] and t == "00:00":
-            return ""
-        return f"{t}~{r['end_time']}" if r["end_time"] else t
+        return time_text(r["event_dt"], r["alert"], r["end_time"])
 
     def toggle_panel(self):
         """오른쪽 일정 등록 패널을 접거나 펴면 달력이 함께 넓어지거나 좁아짐"""
