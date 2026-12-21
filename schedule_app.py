@@ -1067,8 +1067,6 @@ class App(tk.Tk):
 
         right = ttk.Frame(body)
         right.pack(side="right", fill="both", padx=8, pady=8)
-        ttk.Button(right, text="⚙ 설정", command=self.open_settings).pack(
-            side="bottom", anchor="e")
         self.right_panel = right
         self.panel_visible = self.settings.get("panel_visible", True)
         self.btn_panel = ttk.Button(body, image=self.arrow_r, style="Slim.TButton",
@@ -1177,7 +1175,8 @@ class App(tk.Tk):
 
         self.var_frozen = tk.BooleanVar(value=self.settings.get("frozen", False))
         frz = ttk.Frame(right)
-        frz.pack(side="bottom", anchor="w", fill="x")      # 달력 하단 높이에 맞춤
+        frz.pack(side="bottom", fill="x")      # 오른쪽 패널 맨 아래, 왼쪽은 "제목 표시"와 정렬
+        ttk.Button(frz, text="⚙ 설정", command=self.open_settings).pack(side="right")
         ttk.Checkbutton(frz, text="화면 동결", style="V.TCheckbutton",
                         variable=self.var_frozen,
                         command=self.on_toggle_freeze).pack(side="left")
@@ -1185,9 +1184,11 @@ class App(tk.Tk):
                                        command=self.save_window_pos)
         self.btn_save_pos.pack(side="left", padx=8)
         self.var_pos_lock = tk.BooleanVar(value=self.settings.get("pos_btn_lock", False))
-        ttk.Checkbutton(frz, text="비활성", style="V.TCheckbutton",
-                        variable=self.var_pos_lock,
-                        command=self.on_toggle_pos_lock).pack(side="left")
+        self.chk_lock = ttk.Checkbutton(frz, text="전체기능 비활성", style="V.TCheckbutton",
+                                        variable=self.var_pos_lock,
+                                        command=self.on_toggle_pos_lock)
+        self.chk_lock.pack(side="left")
+        self._setup_lockdown()
         self.on_toggle_pos_lock(save=False)
 
         name = self.settings.get("theme", DEFAULT_THEME)
@@ -1459,8 +1460,46 @@ class App(tk.Tk):
         except (KeyError, ValueError, TypeError, tk.TclError):
             pass
 
+    def _setup_lockdown(self):
+        """전체기능 비활성: 켜져 있는 동안 모든 마우스/키 입력과 창 닫기를 차단"""
+        def block(ev):
+            return "break" if self.var_pos_lock.get() else None
+        for seq in ("<Button>", "<ButtonRelease>", "<Double-Button>", "<Triple-Button>",
+                    "<Key>", "<KeyRelease>", "<MouseWheel>", "<B1-Motion>",
+                    "<Motion>", "<Enter>", "<Leave>"):
+            self.bind_class("Lockdown", seq, block)
+        self.protocol("WM_DELETE_WINDOW", self._on_main_close)
+        self._lock_tag_loop()
+
+    def _on_main_close(self):
+        if self.var_pos_lock.get():
+            return
+        self.destroy()
+
+    def _tag_lockdown(self, w):
+        try:
+            if w is not self.chk_lock:
+                tags = w.bindtags()
+                if "Lockdown" not in tags:
+                    w.bindtags(("Lockdown",) + tuple(tags))
+            for c in w.winfo_children():
+                self._tag_lockdown(c)
+        except tk.TclError:
+            pass
+
+    def _lock_tag_loop(self):
+        if self.var_pos_lock.get():
+            self._tag_lockdown(self)
+        self.after(200, self._lock_tag_loop)
+
     def on_toggle_pos_lock(self, save=True):
         locked = self.var_pos_lock.get()
+        if locked:
+            self._tag_lockdown(self)
+            try:
+                self.focus_set()
+            except tk.TclError:
+                pass
         self.btn_save_pos.configure(state="disabled" if locked else "normal")
         if save:
             self.settings["pos_btn_lock"] = locked

@@ -26,7 +26,7 @@
     "h": 798
   },
   "frozen": true,
-  "pos_btn_lock": true,
+  "pos_btn_lock": false,
   "title_pad_bottom": 0,
   "title_valign": "top",
   "show_time": true
