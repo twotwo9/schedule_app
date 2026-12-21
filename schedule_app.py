@@ -111,6 +111,8 @@ def load_reasons():
         "# 부재중 사유 목록 - 한 줄에 하나씩 입력 (저장 후 풀다운을 다시 열면 반영)")
 
 
+STATUS_PATH = os.path.join(BASE_DIR, "duty_statuses.txt")
+DEFAULT_STATUS = ["병가", "장례", "결혼", "육아휴가", "출장", "교육", "휴가", "출근"]
 ROSTER_PATH = os.path.join(BASE_DIR, "staff_roster.txt")
 DEFAULT_ROSTER = ["이여행", "고윤철", "박동열", "박행철", "손창오", "윤건호", "신기영",
                   "박주형", "전준혁", "조영호", "민정환", "이승훈", "이우건", "장현수",
@@ -1191,12 +1193,14 @@ class App(tk.Tk):
                         command=self.on_toggle_fix).grid(
             row=1, column=1, sticky="w", pady=(0, 4))
 
-        duty = self.duty_box = ttk.LabelFrame(right, text="금일 근무 현황")
+        duty = self.duty_box = ttk.LabelFrame(right, text="금일 근무자 현황")
         duty.pack(fill="x", pady=(4, 0))
         self.lbl_work = ttk.Label(duty, justify="left", wraplength=330)
         self.lbl_work.pack(anchor="w", padx=6, pady=(4, 2), fill="x")
-        self.lbl_leave = ttk.Label(duty, justify="left", wraplength=330)
-        self.lbl_leave.pack(anchor="w", padx=6, pady=(0, 4), fill="x")
+        ttk.Button(duty, text="설정", command=self.open_duty_settings).pack(
+            anchor="e", padx=6, pady=(0, 2))
+        self.lbl_manual = ttk.Label(duty, justify="left", wraplength=330)
+        self.lbl_manual.pack(side="bottom", anchor="w", padx=6, pady=(0, 2), fill="x")
         self.update_duty()
         self._duty_loop()
 
@@ -1997,7 +2001,7 @@ class App(tk.Tk):
             pass
 
     BOX_ITEMS = (("detail", "상세 현황", "detail_box"), ("form", "일정 추가", "form"),
-                 ("duty", "금일 근무 현황", "duty_box"))
+                 ("duty", "금일 근무자 현황", "duty_box"))
 
     def apply_box_titles(self):
         """상세 현황 / 일정 추가 / 금일 근무 현황 박스 제목의 글꼴 크기·굵기·색상 적용"""
@@ -2066,29 +2070,114 @@ class App(tk.Tk):
         if hex_value:
             self.set_detail(key, "color", hex_value)
 
+    @staticmethod
+    def duty_status_list():
+        return ["(자동)"] + _load_list(
+            STATUS_PATH, DEFAULT_STATUS,
+            "# 인원별 상태 목록 - 한 줄에 하나씩 입력 ('출근'은 일정과 관계없이 근무자 처리)")
+
+    def duty_overrides(self):
+        """오늘 날짜의 인원별 수동 상태 {이름: 상태} (지난 날짜 기록은 정리)"""
+        today = dt.date.today().strftime("%Y-%m-%d")
+        data = self.settings.get("duty_overrides", {})
+        if not isinstance(data, dict):
+            data = {}
+        if set(data) - {today}:
+            data = {today: data.get(today, {})}
+            self.settings["duty_overrides"] = data
+            save_settings(self.settings)
+        return today, dict(data.get(today, {}))
+
+    def duty_state(self):
+        """(오늘, 재적 명단, 근무자, 휴가자 {이름: 상태})"""
+        roster = load_roster()
+        today, ov = self.duty_overrides()
+        leave = {}
+        for r in events_on(today):
+            reason = (r["reason"] or "").strip()
+            if not reason:
+                continue
+            for name in roster:
+                if name in (r["title"] or ""):
+                    leave.setdefault(name, []).append(reason)
+        leave = {n: "/".join(v) for n, v in leave.items()}
+        other = {}
+        for name, st in ov.items():
+            if name not in roster:
+                continue
+            if st == "출근":
+                leave.pop(name, None)
+            elif st and st != "(자동)":
+                leave.pop(name, None)
+                other[name] = st
+        work = [n for n in roster if n not in leave and n not in other]
+        return today, roster, work, leave, other
+
     def update_duty(self):
-        """금일 일정 중 사유가 있고 제목에 재적 인원 이름이 있으면 휴가자, 나머지는 근무자"""
+        """휴가자: 일정의 사유+제목 이름 또는 수동 설정. 근무자: 재적 인원에서 휴가자를 뺀 나머지"""
         try:
-            roster = load_roster()
-            today = dt.date.today().strftime("%Y-%m-%d")
-            leave = {}
-            for r in events_on(today):
-                reason = (r["reason"] or "").strip()
-                if not reason:
-                    continue
-                for name in roster:
-                    if name in (r["title"] or ""):
-                        leave.setdefault(name, []).append(reason)
-            work = [n for n in roster if n not in leave]
-            lv = [f"{n}({'/'.join(leave[n])})" for n in roster if n in leave]
+            today, roster, work, leave, other = self.duty_state()
             self.duty_box.configure(
-                text=f"금일 근무 현황 ({today}, 재적 {len(roster)}명)")
+                text=(f"금일 근무자 현황 ({today})  재적 {len(roster)}명 · 근무 {len(work)}명"
+                      f" · 휴가 {len(leave)}명 · 기타 {len(other)}명"))
             self.lbl_work.configure(
                 text=f"근무 {len(work)}명: " + (", ".join(work) if work else "없음"))
-            self.lbl_leave.configure(
-                text=f"휴가 {len(lv)}명: " + (", ".join(lv) if lv else "없음"))
+            _, ov = self.duty_overrides()
+            man = [f"{n}({ov[n]})" for n in roster if ov.get(n) and ov[n] != "(자동)"]
+            self.lbl_manual.configure(
+                text="설정 인원: " + (", ".join(man) if man else "없음"))
         except (tk.TclError, AttributeError):
             pass
+
+    def open_duty_settings(self):
+        """인원별 오늘 상태 설정(병가, 장례, 결혼, 육아휴가 등 범례에 없는 상황)"""
+        old = getattr(self, "duty_win", None)
+        if old is not None and old.winfo_exists():
+            old.lift()
+            return
+        today, roster, work, leave, other = self.duty_state()
+        _, ov = self.duty_overrides()
+        win = self.duty_win = tk.Toplevel(self)
+        win.title(f"인원별 상태 설정 ({today})")
+        win.configure(bg=T["bg"])
+        win.transient(self)
+        ttk.Label(win, text="일정에 사유가 있으면 자동으로 휴가 처리됩니다. 그 밖의 상황은 "
+                            "직접 고르거나 입력하세요.\n'출근'을 고르면 일정과 관계없이 근무자로 처리합니다. "
+                            "(오늘 하루만 적용)\n상태 목록은 duty_statuses.txt에서 수정합니다.", justify="left").grid(
+            row=0, column=0, columnspan=2, sticky="w", padx=10, pady=(10, 6))
+        vars_ = {}
+        half = (len(roster) + 1) // 2
+        for i, name in enumerate(roster):
+            col, row = divmod(i, half)
+            f = ttk.Frame(win)
+            f.grid(row=row + 1, column=col, sticky="w", padx=10, pady=2)
+            ttk.Label(f, text=name, width=7).pack(side="left")
+            v = tk.StringVar(value=ov.get(name, "(자동)"))
+            vars_[name] = v
+            cbx = ttk.Combobox(f, textvariable=v, values=self.duty_status_list(), width=10)
+            cbx.configure(postcommand=lambda c=cbx: c.configure(values=self.duty_status_list()))
+            cbx.pack(side="left")
+            if name in leave and ov.get(name, "(자동)") == "(자동)":
+                ttk.Label(f, text=f"일정: {leave[name]}").pack(side="left", padx=6)
+
+        def save():
+            res = {}
+            for n, v in vars_.items():
+                st = v.get().strip()
+                if st and st != "(자동)":
+                    res[n] = st
+            self.settings["duty_overrides"] = {today: res}
+            save_settings(self.settings)
+            self.update_duty()
+            win.destroy()
+
+        bar = ttk.Frame(win)
+        bar.grid(row=half + 2, column=0, columnspan=2, pady=10)
+        ttk.Button(bar, text="저장", command=save).pack(side="left", padx=4)
+        ttk.Button(bar, text="닫기", command=win.destroy).pack(side="left", padx=4)
+        win.update_idletasks()
+        win.geometry(f"+{self.winfo_x() + 60}+{self.winfo_y() + 60}")
+        self.apply_titlebar()
 
     def _duty_loop(self):
         self.update_duty()

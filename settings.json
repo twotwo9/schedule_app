@@ -35,5 +35,13 @@
   "box_duty_bold": true,
   "box_detail_color": "#ffff00",
   "box_form_color": "#ffff00",
-  "box_duty_color": "#ffff00"
+  "box_duty_color": "#ffff00",
+  "duty_overrides": {
+    "2026-12-21": {
+      "이여행": "소장",
+      "박동열": "기타",
+      "박주형": "과지원",
+      "이우건": "조합업무"
+    }
+  }
 }
