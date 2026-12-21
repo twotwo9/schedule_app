@@ -112,7 +112,7 @@ def load_reasons():
 
 
 STATUS_PATH = os.path.join(BASE_DIR, "duty_statuses.txt")
-DEFAULT_STATUS = ["병가", "장례", "결혼", "육아휴가", "출장", "교육", "휴가", "출근"]
+DEFAULT_STATUS = ["병가", "장례", "결혼", "육아휴가", "출장", "교육", "휴가", "오전반차", "오후반차", "출근"]
 ROSTER_PATH = os.path.join(BASE_DIR, "staff_roster.txt")
 DEFAULT_ROSTER = ["이여행", "고윤철", "박동열", "박행철", "손창오", "윤건호", "신기영",
                   "박주형", "전준혁", "조영호", "민정환", "이승훈", "이우건", "장현수",
@@ -1197,10 +1197,13 @@ class App(tk.Tk):
         duty.pack(fill="x", pady=(4, 0))
         self.lbl_work = ttk.Label(duty, justify="left", wraplength=330)
         self.lbl_work.pack(anchor="w", padx=6, pady=(4, 2), fill="x")
-        ttk.Button(duty, text="설정", command=self.open_duty_settings).pack(
-            anchor="e", padx=6, pady=(0, 2))
-        self.lbl_manual = ttk.Label(duty, justify="left", wraplength=330)
-        self.lbl_manual.pack(side="bottom", anchor="w", padx=6, pady=(0, 2), fill="x")
+        self.lbl_pm = ttk.Label(duty, justify="left", wraplength=330)
+        self.lbl_pm.pack(anchor="w", padx=6, pady=(14, 4), fill="x")
+        foot = ttk.Frame(duty)
+        foot.pack(side="bottom", fill="x", padx=6, pady=(10, 3))
+        ttk.Button(foot, text="설정", command=self.open_duty_settings).pack(side="right")
+        self.lbl_manual = ttk.Label(foot, justify="left", wraplength=260)
+        self.lbl_manual.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.update_duty()
         self._duty_loop()
 
@@ -2072,9 +2075,12 @@ class App(tk.Tk):
 
     @staticmethod
     def duty_status_list():
-        return ["(자동)"] + _load_list(
+        items = _load_list(
             STATUS_PATH, DEFAULT_STATUS,
-            "# 인원별 상태 목록 - 한 줄에 하나씩 입력 ('출근'은 일정과 관계없이 근무자 처리)")
+            "# 인원별 상태 목록 - 한 줄에 하나씩 입력 ('출근'은 일정과 관계없이 근무자 처리, "
+            "'오전'이 들어간 항목은 오후 출근, '오후'가 들어간 항목은 오후 조퇴로 계산)")
+        items += [x for x in ("오전반차", "오후반차") if x not in items]
+        return ["(자동)"] + items
 
     def duty_overrides(self):
         """오늘 날짜의 인원별 수동 상태 {이름: 상태} (지난 날짜 기록은 정리)"""
@@ -2093,13 +2099,20 @@ class App(tk.Tk):
         roster = load_roster()
         today, ov = self.duty_overrides()
         leave = {}
+        pm_in, pm_out = {}, {}
         for r in events_on(today):
             reason = (r["reason"] or "").strip()
             if not reason:
                 continue
+            part = self.day_part(r)
             for name in roster:
                 if name in (r["title"] or ""):
-                    leave.setdefault(name, []).append(reason)
+                    if part == "pm":        # 오후 시간대 사유: 오전엔 근무, 오후에 조퇴
+                        pm_out[name] = reason
+                    else:
+                        leave.setdefault(name, []).append(reason)
+                        if part == "am":    # 오전 시간대 사유: 오후에 출근
+                            pm_in[name] = reason
         leave = {n: "/".join(v) for n, v in leave.items()}
         other = {}
         for name, st in ov.items():
@@ -2107,11 +2120,34 @@ class App(tk.Tk):
                 continue
             if st == "출근":
                 leave.pop(name, None)
+                pm_in.pop(name, None)
+                pm_out.pop(name, None)
             elif st and st != "(자동)":
+                if "오후" in st:            # 오후반차 등: 오전 근무, 오후 조퇴
+                    pm_out[name] = st
+                    continue
                 leave.pop(name, None)
                 other[name] = st
+                if "오전" in st:            # 오전반차 등: 오후 출근
+                    pm_in[name] = st
         work = [n for n in roster if n not in leave and n not in other]
+        pm_work = [n for n in roster if n in pm_in or (
+            n not in leave and n not in other and n not in pm_out)]
+        self._pm = (pm_in, pm_out, pm_work)
         return today, roster, work, leave, other
+
+    @staticmethod
+    def day_part(r):
+        """시간이 있는 사유 일정의 구분: 'am'(낮 12시 전 시작·13시 이전 종료), 'pm'(12시 이후 시작), 그 외 종일"""
+        start = r["event_dt"][11:16]
+        if not r["alert"] and start == "00:00":
+            return None
+        end = r["end_time"] or ""
+        if start >= "12:00":
+            return "pm"
+        if end and end <= "13:00":
+            return "am"
+        return None
 
     def update_duty(self):
         """휴가자: 일정의 사유+제목 이름 또는 수동 설정. 근무자: 재적 인원에서 휴가자를 뺀 나머지"""
@@ -2122,6 +2158,13 @@ class App(tk.Tk):
                       f" · 휴가 {len(leave)}명 · 기타 {len(other)}명"))
             self.lbl_work.configure(
                 text=f"근무 {len(work)}명: " + (", ".join(work) if work else "없음"))
+            pm_in, pm_out, pm_work = self._pm
+            fmt = lambda d, roster=roster: ", ".join(
+                f"{n}({d[n]})" for n in roster if n in d) or "없음"
+            self.lbl_pm.configure(
+                text=(f"오후 출근(오전 부재) {len(pm_in)}명: {fmt(pm_in)}\n"
+                      f"오후 조퇴 {len(pm_out)}명: {fmt(pm_out)}\n"
+                      f"오후 근무 예상 {len(pm_work)}명"))
             _, ov = self.duty_overrides()
             man = [f"{n}({ov[n]})" for n in roster if ov.get(n) and ov[n] != "(자동)"]
             self.lbl_manual.configure(
