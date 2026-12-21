@@ -1194,7 +1194,7 @@ class App(tk.Tk):
             row=1, column=1, sticky="w", pady=(0, 4))
 
         duty = self.duty_box = ttk.LabelFrame(right, text="금일 근무자 현황")
-        duty.pack(fill="x", pady=(4, 0))
+        duty.pack(fill="x", pady=(0, 6), before=chk)
         self.lbl_work = ttk.Label(duty, justify="left", wraplength=330)
         self.lbl_work.pack(anchor="w", padx=6, pady=(4, 2), fill="x")
         self.lbl_pm = ttk.Label(duty, justify="left", wraplength=330)
@@ -2163,8 +2163,8 @@ class App(tk.Tk):
                 f"{n}({d[n]})" for n in roster if n in d) or "없음"
             self.lbl_pm.configure(
                 text=(f"오후 출근(오전 부재) {len(pm_in)}명: {fmt(pm_in)}\n"
-                      f"오후 조퇴 {len(pm_out)}명: {fmt(pm_out)}\n"
-                      f"오후 근무 예상 {len(pm_work)}명"))
+                      f"오후 조퇴(오후 부재) {len(pm_out)}명: {fmt(pm_out)}\n"
+                      f"오후 근무 {len(pm_work)}명"))
             _, ov = self.duty_overrides()
             man = [f"{n}({ov[n]})" for n in roster if ov.get(n) and ov[n] != "(자동)"]
             self.lbl_manual.configure(
