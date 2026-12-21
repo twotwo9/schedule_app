@@ -84,26 +84,41 @@ DEFAULT_REASONS = ["특별휴가", "수방휴가", "제설휴가", "연차휴가
                    "생일휴가", "돌봄휴가", "건강검진", "경조사"]
 
 
-def load_reasons():
-    """부재중 사유 목록: absence_reasons.txt (한 줄에 하나, #은 주석). 없으면 기본값으로 생성"""
-    if not os.path.exists(REASONS_PATH):
+def _load_list(path, defaults, header):
+    """한 줄에 하나씩 적은 목록 파일 읽기(#은 주석). 없으면 기본값으로 생성"""
+    if not os.path.exists(path):
         try:
-            with open(REASONS_PATH, "w", encoding="utf-8") as f:
-                f.write("# 부재중 사유 목록 - 한 줄에 하나씩 입력 (저장 후 풀다운을 다시 열면 반영)\n")
-                f.write("\n".join(DEFAULT_REASONS) + "\n")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(header + "\n" + "\n".join(defaults) + "\n")
         except OSError:
-            return list(DEFAULT_REASONS)
+            return list(defaults)
     for enc in ("utf-8-sig", "cp949"):
         try:
-            with open(REASONS_PATH, encoding=enc) as f:
+            with open(path, encoding=enc) as f:
                 items = [ln.strip() for ln in f
                          if ln.strip() and not ln.strip().startswith("#")]
-            return items or list(DEFAULT_REASONS)
+            return items or list(defaults)
         except UnicodeDecodeError:
             continue
         except OSError:
             break
-    return list(DEFAULT_REASONS)
+    return list(defaults)
+
+
+def load_reasons():
+    return [""] + _load_list(
+        REASONS_PATH, DEFAULT_REASONS,
+        "# 부재중 사유 목록 - 한 줄에 하나씩 입력 (저장 후 풀다운을 다시 열면 반영)")
+
+
+TITLES_PATH = os.path.join(BASE_DIR, "title_presets.txt")
+DEFAULT_TITLES = ["조합총회", "지회총회"]
+
+
+def load_titles():
+    return [""] + _load_list(
+        TITLES_PATH, DEFAULT_TITLES,
+        "# 제목 풀다운 목록 - 한 줄에 하나씩 입력 (저장 후 풀다운을 다시 열면 반영)")
 
 
 def normalize_time(text):
@@ -1100,7 +1115,9 @@ class App(tk.Tk):
         self.var_reason = tk.StringVar()
         form.columnconfigure(1, weight=1)
         ttk.Label(form, text="제목").grid(row=0, column=0, sticky="w", padx=4, pady=2)
-        e_title = ttk.Entry(form, textvariable=self.var_title, width=30)
+        e_title = ttk.Combobox(
+            form, textvariable=self.var_title, values=load_titles(), width=26, height=10,
+            postcommand=lambda: e_title.configure(values=load_titles()))
         e_title.grid(row=0, column=1, padx=4, pady=2, sticky="ew")
         ttk.Label(form, text="사유").grid(row=0, column=2, sticky="w", padx=4, pady=2)
         self.cb_reason = ttk.Combobox(
@@ -1746,7 +1763,7 @@ class App(tk.Tk):
         tab_info = ttk.Frame(nb, padding=12)
         nb.add(tab_info, text="정보")
         for text in (f"DB 파일:\n{DB_PATH}", f"설정 파일:\n{SETTINGS_PATH}",
-                     f"사유 목록 파일:\n{REASONS_PATH}"):
+                     f"사유 목록 파일:\n{REASONS_PATH}", f"제목 목록 파일:\n{TITLES_PATH}"):
             ttk.Label(tab_info, text=text, wraplength=320, justify="left").pack(
                 anchor="w", pady=6)
 
@@ -2005,7 +2022,9 @@ class App(tk.Tk):
         f.pack(fill="both", expand=True)
         f.columnconfigure(1, weight=1)
         ttk.Label(f, text="제목").grid(row=0, column=0, sticky="w", padx=4, pady=2)
-        e_title = ttk.Entry(f, textvariable=v_title, width=20)
+        e_title = ttk.Combobox(
+            f, textvariable=v_title, values=load_titles(), width=18, height=10,
+            postcommand=lambda: e_title.configure(values=load_titles()))
         e_title.grid(row=0, column=1, sticky="ew", padx=4, pady=2)
         ttk.Label(f, text="사유").grid(row=0, column=2, sticky="w", padx=4, pady=2)
         c_reason = ttk.Combobox(
