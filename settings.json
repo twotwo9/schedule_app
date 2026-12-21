@@ -25,9 +25,15 @@
     "w": 1312,
     "h": 798
   },
-  "frozen": true,
+  "frozen": false,
   "pos_btn_lock": false,
   "title_pad_bottom": 0,
   "title_valign": "top",
-  "show_time": true
+  "show_time": true,
+  "box_detail_bold": true,
+  "box_form_bold": true,
+  "box_duty_bold": true,
+  "box_detail_color": "#ffff00",
+  "box_form_color": "#ffff00",
+  "box_duty_color": "#ffff00"
 }

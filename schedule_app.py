@@ -111,6 +111,17 @@ def load_reasons():
         "# 부재중 사유 목록 - 한 줄에 하나씩 입력 (저장 후 풀다운을 다시 열면 반영)")
 
 
+ROSTER_PATH = os.path.join(BASE_DIR, "staff_roster.txt")
+DEFAULT_ROSTER = ["이여행", "고윤철", "박동열", "박행철", "손창오", "윤건호", "신기영",
+                  "박주형", "전준혁", "조영호", "민정환", "이승훈", "이우건", "장현수",
+                  "김승표", "김진규", "이경진", "신재아"]
+
+
+def load_roster():
+    return _load_list(ROSTER_PATH, DEFAULT_ROSTER,
+                      "# 재적 인원 명단 - 한 줄에 한 명씩 입력 (메모장으로 수정)")
+
+
 TITLES_PATH = os.path.join(BASE_DIR, "title_presets.txt")
 DEFAULT_TITLES = ["조합총회", "지회총회"]
 
@@ -658,10 +669,14 @@ class WeekendCalendar(Calendar):
                     pxa = self._fit_px_args(self._title_pad())
                     lines = []
                     for t, rs, tm in names:
-                        if rs and tm:       # 사유+시간: "제목 사유" / "(시간)" (시간 표시 체크로 제어)
-                            lines.append(self._fit_line(t, rs, max_chars, pxa))
-                            if self.show_time:
+                        if rs and tm:       # 사유+시간 (시간 표시 체크로 제어)
+                            if not self.show_time:
+                                lines.append(self._fit_line(t, rs, max_chars, pxa))
+                            elif getattr(self, "panel_open", True):
+                                lines.append(self._fit_line(t, rs, max_chars, pxa))
                                 lines.append(self._fit_line(f"({tm})", "", max_chars, pxa))
+                            else:           # 슬라이드 창이 닫히면 한 줄: 제목 사유 (시간)
+                                lines.append(self._fit_line(t, f"{rs} ({tm})", max_chars, pxa))
                         else:               # 사유만, 시간만(제목 뒤), 또는 제목만
                             lines.append(self._fit_line(t, rs or tm, max_chars, pxa))
                     if fixed:
@@ -1069,6 +1084,7 @@ class App(tk.Tk):
         right.pack(side="right", fill="both", padx=8, pady=8)
         self.right_panel = right
         self.panel_visible = self.settings.get("panel_visible", True)
+        self.cal.panel_open = self.panel_visible
         self.btn_panel = ttk.Button(body, image=self.arrow_r, style="Slim.TButton",
                                     command=self.toggle_panel)
         self.btn_panel.pack(side="right", fill="y", pady=8)
@@ -1079,7 +1095,9 @@ class App(tk.Tk):
             self.btn_panel.configure(image=self.arrow_l)
 
         cols = ("no", "time", "title", "reason", "memo")
-        self.tree = ttk.Treeview(right, columns=cols, show="headings", height=10,
+        detail = self.detail_box = ttk.LabelFrame(right, text="상세 현황")
+        detail.pack(fill="x")
+        self.tree = ttk.Treeview(detail, columns=cols, show="headings", height=10,
                                  selectmode="extended")
         for col, text, w in (("no", "연번", 40), ("time", "시간", 95),
                              ("title", "제목", 100), ("reason", "사유", 75),
@@ -1097,7 +1115,7 @@ class App(tk.Tk):
                    "<KeyRelease>"):
             self.tree.bind(ev, lambda e: self.after_idle(self.update_tree_lines), add="+")
         self.update_tree_lines()
-        act = ttk.Frame(right)
+        act = ttk.Frame(detail)
         act.pack(fill="x", pady=4)
         ttk.Button(act, text="선택 일정 수정", command=self.on_edit).pack(
             side="left", expand=True, fill="x", padx=(0, 2))
@@ -1172,6 +1190,15 @@ class App(tk.Tk):
                         variable=self.var_topmost,
                         command=self.on_toggle_fix).grid(
             row=1, column=1, sticky="w", pady=(0, 4))
+
+        duty = self.duty_box = ttk.LabelFrame(right, text="금일 근무 현황")
+        duty.pack(fill="x", pady=(4, 0))
+        self.lbl_work = ttk.Label(duty, justify="left", wraplength=330)
+        self.lbl_work.pack(anchor="w", padx=6, pady=(4, 2), fill="x")
+        self.lbl_leave = ttk.Label(duty, justify="left", wraplength=330)
+        self.lbl_leave.pack(anchor="w", padx=6, pady=(0, 4), fill="x")
+        self.update_duty()
+        self._duty_loop()
 
         self.var_frozen = tk.BooleanVar(value=self.settings.get("frozen", False))
         frz = ttk.Frame(right)
@@ -1308,6 +1335,8 @@ class App(tk.Tk):
         except Exception:
             pass
 
+        self.apply_detail_style()
+        self.apply_box_titles()
         if self.settings_win is not None and self.settings_win.winfo_exists():
             self.settings_win.configure(bg=T["bg"])
             self.refresh_swatches()
@@ -1704,6 +1733,76 @@ class App(tk.Tk):
                         style="V.TCheckbutton", variable=self.var_month_move,
                         command=self.on_toggle_month_move).pack(anchor="w", pady=2)
 
+        box_det = ttk.LabelFrame(tab_view, text="상세 현황 글꼴 (변경 즉시 적용·저장)", padding=8)
+        box_det.pack(fill="x", pady=(14, 0))
+        self.detail_swatches = {}
+        for key, label in self.DETAIL_ITEMS:
+            ttk.Label(box_det, text=label).pack(anchor="w", pady=(4, 0))
+            row = ttk.Frame(box_det)
+            row.pack(fill="x", pady=(2, 4))
+            ttk.Label(row, text="크기").pack(side="left")
+            base_sz = abs(int(tkfont.nametofont("TkDefaultFont").cget("size")))
+            v_sz = tk.StringVar(value=str(self.settings.get(f"detail_{key}_size") or base_sz))
+
+            def on_size(k=key, v=v_sz):
+                try:
+                    n = max(7, min(24, int(v.get())))
+                except ValueError:
+                    return
+                self.set_detail(k, "size", n)
+            sp = ttk.Spinbox(row, from_=7, to=24, width=4, textvariable=v_sz, command=on_size)
+            sp.pack(side="left", padx=(4, 10))
+            sp.bind("<Return>", lambda e, f=on_size: f())
+            sp.bind("<FocusOut>", lambda e, f=on_size: f())
+            v_b = tk.BooleanVar(value=bool(self.settings.get(f"detail_{key}_bold", False)))
+            ttk.Checkbutton(row, text="굵게", style="V.TCheckbutton", variable=v_b,
+                            command=lambda k=key, v=v_b: self.set_detail(k, "bold", v.get())
+                            ).pack(side="left", padx=(0, 10))
+            sw = tk.Label(row, width=4, relief="solid", bd=1)
+            sw.pack(side="left", padx=4)
+            self.detail_swatches[key] = sw
+            ttk.Button(row, text="색상", width=5,
+                       command=lambda k=key: self.pick_detail_color(k)).pack(side="left")
+            ttk.Button(row, text="기본", width=5,
+                       command=lambda k=key: self.set_detail(k, "color", "")).pack(
+                side="left", padx=(4, 0))
+        self.refresh_detail_swatches()
+
+        box_bt = ttk.LabelFrame(tab_view, text="박스 제목 글꼴 (변경 즉시 적용·저장)", padding=8)
+        box_bt.pack(fill="x", pady=(14, 0))
+        self.box_swatches = {}
+        for key, label, _attr in self.BOX_ITEMS:
+            ttk.Label(box_bt, text=label).pack(anchor="w", pady=(4, 0))
+            row = ttk.Frame(box_bt)
+            row.pack(fill="x", pady=(2, 4))
+            ttk.Label(row, text="크기").pack(side="left")
+            base_sz = abs(int(tkfont.nametofont("TkDefaultFont").cget("size")))
+            v_sz = tk.StringVar(value=str(self.settings.get(f"box_{key}_size") or base_sz))
+
+            def on_size(k=key, v=v_sz):
+                try:
+                    n = max(7, min(24, int(v.get())))
+                except ValueError:
+                    return
+                self.set_box(k, "size", n)
+            sp = ttk.Spinbox(row, from_=7, to=24, width=4, textvariable=v_sz, command=on_size)
+            sp.pack(side="left", padx=(4, 10))
+            sp.bind("<Return>", lambda e, f=on_size: f())
+            sp.bind("<FocusOut>", lambda e, f=on_size: f())
+            v_b = tk.BooleanVar(value=bool(self.settings.get(f"box_{key}_bold", False)))
+            ttk.Checkbutton(row, text="굵게", style="V.TCheckbutton", variable=v_b,
+                            command=lambda k=key, v=v_b: self.set_box(k, "bold", v.get())
+                            ).pack(side="left", padx=(0, 10))
+            sw = tk.Label(row, width=4, relief="solid", bd=1)
+            sw.pack(side="left", padx=4)
+            self.box_swatches[key] = sw
+            ttk.Button(row, text="색상", width=5,
+                       command=lambda k=key: self.pick_box_color(k)).pack(side="left")
+            ttk.Button(row, text="기본", width=5,
+                       command=lambda k=key: self.set_box(k, "color", "")).pack(
+                side="left", padx=(4, 0))
+        self.refresh_box_swatches()
+
         sf_cal = ScrollFrame(nb)
         nb.add(sf_cal, text="달력 설정")
         tab_cal = sf_cal.inner
@@ -1871,6 +1970,129 @@ class App(tk.Tk):
             self.tree.insert("", "end", iid=str(r["id"]), values=(
                 n, self.time_label(r), r["title"], r["reason"] or "", r["memo"] or ""))
         self.after_idle(self.update_tree_lines)
+        self.after_idle(self.update_duty)
+
+    DETAIL_ITEMS = (("head", "머리글 (연번·시간·제목·사유·메모)"), ("body", "목록 내용"))
+
+    def apply_detail_style(self):
+        """상세 현황 목록의 머리글/내용 글꼴 크기·굵기·색상 적용"""
+        try:
+            st = ttk.Style(self)
+            base = tkfont.nametofont("TkDefaultFont")
+            self._detail_fonts = getattr(self, "_detail_fonts", {})
+            for key, style in (("head", "Treeview.Heading"), ("body", "Treeview")):
+                size = int(self.settings.get(f"detail_{key}_size") or abs(int(base.cget("size"))))
+                bold = bool(self.settings.get(f"detail_{key}_bold", False))
+                f = tkfont.Font(family=base.cget("family"), size=size,
+                                weight="bold" if bold else "normal")
+                self._detail_fonts[key] = f
+                st.configure(style, font=f)
+                color = self.settings.get(f"detail_{key}_color")
+                if color:
+                    st.configure(style, foreground=color)
+            st.configure("Treeview",
+                         rowheight=self._detail_fonts["body"].metrics("linespace") + 6)
+            self.after_idle(self.update_tree_lines)
+        except (tk.TclError, ValueError, AttributeError):
+            pass
+
+    BOX_ITEMS = (("detail", "상세 현황", "detail_box"), ("form", "일정 추가", "form"),
+                 ("duty", "금일 근무 현황", "duty_box"))
+
+    def apply_box_titles(self):
+        """상세 현황 / 일정 추가 / 금일 근무 현황 박스 제목의 글꼴 크기·굵기·색상 적용"""
+        try:
+            st = ttk.Style(self)
+            base = tkfont.nametofont("TkDefaultFont")
+            self._box_fonts = getattr(self, "_box_fonts", {})
+            for key, _, attr in self.BOX_ITEMS:
+                size = int(self.settings.get(f"box_{key}_size") or abs(int(base.cget("size"))))
+                bold = bool(self.settings.get(f"box_{key}_bold", False))
+                f = tkfont.Font(family=base.cget("family"), size=size,
+                                weight="bold" if bold else "normal")
+                self._box_fonts[key] = f
+                sty = f"{key.capitalize()}Box.TLabelframe"
+                st.configure(sty + ".Label", font=f)
+                color = self.settings.get(f"box_{key}_color")
+                if color:
+                    st.configure(sty + ".Label", foreground=color)
+                getattr(self, attr).configure(style=sty)
+        except (tk.TclError, ValueError, AttributeError):
+            pass
+
+    def set_box(self, key, field, value):
+        self.settings[f"box_{key}_{field}"] = value
+        save_settings(self.settings)
+        if field == "color" and not value:
+            self.apply_theme(self.theme_name, save=False)
+        else:
+            self.apply_box_titles()
+        self.refresh_box_swatches()
+
+    def refresh_box_swatches(self):
+        for key, sw in getattr(self, "box_swatches", {}).items():
+            try:
+                sw.configure(bg=self.settings.get(f"box_{key}_color") or T["fg"])
+            except tk.TclError:
+                pass
+
+    def pick_box_color(self, key):
+        cur = self.settings.get(f"box_{key}_color") or T["fg"]
+        _, hex_value = colorchooser.askcolor(initialcolor=cur, parent=self.settings_win,
+                                             title="색상 선택")
+        if hex_value:
+            self.set_box(key, "color", hex_value)
+
+    def set_detail(self, key, field, value):
+        self.settings[f"detail_{key}_{field}"] = value
+        save_settings(self.settings)
+        if field == "color" and not value:
+            self.apply_theme(self.theme_name, save=False)
+        else:
+            self.apply_detail_style()
+        self.refresh_detail_swatches()
+
+    def refresh_detail_swatches(self):
+        for key, sw in getattr(self, "detail_swatches", {}).items():
+            try:
+                sw.configure(bg=self.settings.get(f"detail_{key}_color") or T["fg"])
+            except tk.TclError:
+                pass
+
+    def pick_detail_color(self, key):
+        cur = self.settings.get(f"detail_{key}_color") or T["fg"]
+        _, hex_value = colorchooser.askcolor(initialcolor=cur, parent=self.settings_win,
+                                             title="색상 선택")
+        if hex_value:
+            self.set_detail(key, "color", hex_value)
+
+    def update_duty(self):
+        """금일 일정 중 사유가 있고 제목에 재적 인원 이름이 있으면 휴가자, 나머지는 근무자"""
+        try:
+            roster = load_roster()
+            today = dt.date.today().strftime("%Y-%m-%d")
+            leave = {}
+            for r in events_on(today):
+                reason = (r["reason"] or "").strip()
+                if not reason:
+                    continue
+                for name in roster:
+                    if name in (r["title"] or ""):
+                        leave.setdefault(name, []).append(reason)
+            work = [n for n in roster if n not in leave]
+            lv = [f"{n}({'/'.join(leave[n])})" for n in roster if n in leave]
+            self.duty_box.configure(
+                text=f"금일 근무 현황 ({today}, 재적 {len(roster)}명)")
+            self.lbl_work.configure(
+                text=f"근무 {len(work)}명: " + (", ".join(work) if work else "없음"))
+            self.lbl_leave.configure(
+                text=f"휴가 {len(lv)}명: " + (", ".join(lv) if lv else "없음"))
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _duty_loop(self):
+        self.update_duty()
+        self.after(60000, self._duty_loop)
 
     @staticmethod
     def time_label(r):
@@ -1888,6 +2110,14 @@ class App(tk.Tk):
             self.btn_panel.configure(image=self.arrow_l)
         self.settings["panel_visible"] = self.panel_visible
         save_settings(self.settings)
+        self.cal.panel_open = self.panel_visible
+        self.after(50, self._redraw_cal)
+
+    def _redraw_cal(self):
+        try:
+            self.cal._display_calendar()
+        except Exception:
+            pass
 
     def on_toggle_titles(self):
         self.cal.show_titles = self.var_show_titles.get()
