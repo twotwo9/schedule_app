@@ -28,5 +28,6 @@
   "frozen": true,
   "pos_btn_lock": true,
   "title_pad_bottom": 0,
-  "title_valign": "top"
+  "title_valign": "top",
+  "show_time": true
 }

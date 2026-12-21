@@ -511,6 +511,7 @@ FIXED_LINES = 3  # '날짜 세로크기 유지' 사용 시 칸마다 표시하�
 class WeekendCalendar(Calendar):
     allow_month_move = True
     show_titles = True
+    show_time = True
     fixed_height = False
     sel_hidden = False
     suspend_resize = False
@@ -639,8 +640,15 @@ class WeekendCalendar(Calendar):
                 except ValueError:
                     pass
                 if names:
-                    lines = [self._fit_line(t, sf, max_chars, self._fit_px_args(self._title_pad()))
-                             for t, sf in names]
+                    pxa = self._fit_px_args(self._title_pad())
+                    lines = []
+                    for t, rs, tm in names:
+                        if rs and tm:       # 사유+시간: "제목 사유" / "(시간)" (시간 표시 체크로 제어)
+                            lines.append(self._fit_line(t, rs, max_chars, pxa))
+                            if self.show_time:
+                                lines.append(self._fit_line(f"({tm})", "", max_chars, pxa))
+                        else:               # 사유만, 시간만(제목 뒤), 또는 제목만
+                            lines.append(self._fit_line(t, rs or tm, max_chars, pxa))
                     if fixed:
                         if len(lines) > nlines:
                             extra = len(lines) - (nlines - 1)
@@ -1127,6 +1135,12 @@ class App(tk.Tk):
         ttk.Checkbutton(right, text="제목 표시", style="V.TCheckbutton",
                         variable=self.var_show_titles,
                         command=self.on_toggle_titles).pack(anchor="w", pady=(0, 4))
+
+        self.var_show_time = tk.BooleanVar(value=self.settings.get("show_time", True))
+        self.cal.show_time = self.var_show_time.get()
+        ttk.Checkbutton(right, text="시간 표시 (사유+시간)", style="V.TCheckbutton",
+                        variable=self.var_show_time,
+                        command=self.on_toggle_time).pack(anchor="w", pady=(0, 4))
 
         self.var_fixed_h = tk.BooleanVar(value=self.settings.get("fixed_height", False))
         self.cal.fixed_height = self.var_fixed_h.get()
@@ -1775,7 +1789,7 @@ class App(tk.Tk):
             else:
                 tag = "has_sat" if wd == 5 else "has_sun" if wd == 6 else "has"
             marks[d] = tag
-            titles.setdefault(d, []).append((r["title"], r["reason"] or time_text(
+            titles.setdefault(d, []).append((r["title"], r["reason"] or "", time_text(
                 r["event_dt"], r["alert"], r["end_time"])))
             self.cal.calevent_create(d, r["title"], tag)
         marks[today] = "today"
@@ -1816,6 +1830,15 @@ class App(tk.Tk):
     def on_toggle_titles(self):
         self.cal.show_titles = self.var_show_titles.get()
         self.settings["show_titles"] = self.var_show_titles.get()
+        save_settings(self.settings)
+        try:
+            self.cal._display_calendar()
+        except Exception:
+            pass
+
+    def on_toggle_time(self):
+        self.cal.show_time = self.var_show_time.get()
+        self.settings["show_time"] = self.var_show_time.get()
         save_settings(self.settings)
         try:
             self.cal._display_calendar()
@@ -1878,6 +1901,8 @@ class App(tk.Tk):
         except ValueError:
             start = "?"
         has_time = bool(start)
+        if not has_time and not self.var_reason.get().strip():
+            return messagebox.showwarning("입력 오류", "사유가 없으면 시간을 입력하세요.")
         try:
             event_dt = dt.datetime.strptime(
                 f"{self.cal.get_date()} {start or '00:00'}", FMT)
@@ -2006,6 +2031,10 @@ class App(tk.Tk):
                 v_time.set(start)
             except ValueError:
                 start = "?"
+            if not start and not v_reason.get().strip():
+                messagebox.showwarning("입력 오류", "사유가 없으면 시간을 입력하세요.",
+                                       parent=win)
+                return
             try:
                 event_dt = dt.datetime.strptime(f"{date_str} {start or '00:00'}", FMT)
                 end_time = check_end(event_dt, v_end.get(), bool(start))
