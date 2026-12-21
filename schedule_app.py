@@ -1147,31 +1147,37 @@ class App(tk.Tk):
         self.var_topmost = tk.BooleanVar(value=self.settings.get("main_topmost", False))
         self.var_lock_size = tk.BooleanVar(value=self.settings.get("main_lock_size", False))
 
+        chk = ttk.Frame(right)
+        chk.pack(fill="x")
         self.var_show_titles = tk.BooleanVar(value=self.settings.get("show_titles", True))
         self.cal.show_titles = self.var_show_titles.get()
-        ttk.Checkbutton(right, text="제목 표시", style="V.TCheckbutton",
+        ttk.Checkbutton(chk, text="제목 표시", style="V.TCheckbutton",
                         variable=self.var_show_titles,
-                        command=self.on_toggle_titles).pack(anchor="w", pady=(0, 4))
+                        command=self.on_toggle_titles).grid(
+            row=0, column=0, sticky="w", padx=(0, 16), pady=(0, 4))
 
         self.var_show_time = tk.BooleanVar(value=self.settings.get("show_time", True))
         self.cal.show_time = self.var_show_time.get()
-        ttk.Checkbutton(right, text="시간 표시 (사유+시간)", style="V.TCheckbutton",
+        ttk.Checkbutton(chk, text="시간 표시 (사유+시간)", style="V.TCheckbutton",
                         variable=self.var_show_time,
-                        command=self.on_toggle_time).pack(anchor="w", pady=(0, 4))
+                        command=self.on_toggle_time).grid(
+            row=1, column=0, sticky="w", padx=(0, 16), pady=(0, 4))
 
         self.var_fixed_h = tk.BooleanVar(value=self.settings.get("fixed_height", False))
         self.cal.fixed_height = self.var_fixed_h.get()
-        ttk.Checkbutton(right, text="날짜 세로 간격 유지", style="V.TCheckbutton",
+        ttk.Checkbutton(chk, text="날짜 세로 간격 유지", style="V.TCheckbutton",
                         variable=self.var_fixed_h,
-                        command=self.on_toggle_fixed_h).pack(anchor="w", pady=(0, 4))
+                        command=self.on_toggle_fixed_h).grid(
+            row=0, column=1, sticky="w", pady=(0, 4))
 
-        ttk.Checkbutton(right, text="항상 맨 위에 고정", style="V.TCheckbutton",
+        ttk.Checkbutton(chk, text="항상 맨 위에 고정", style="V.TCheckbutton",
                         variable=self.var_topmost,
-                        command=self.on_toggle_fix).pack(anchor="w", pady=(0, 4))
+                        command=self.on_toggle_fix).grid(
+            row=1, column=1, sticky="w", pady=(0, 4))
 
         self.var_frozen = tk.BooleanVar(value=self.settings.get("frozen", False))
         frz = ttk.Frame(right)
-        frz.pack(anchor="w", fill="x", pady=(0, 4))
+        frz.pack(side="bottom", anchor="w", fill="x")      # 달력 하단 높이에 맞춤
         ttk.Checkbutton(frz, text="화면 동결", style="V.TCheckbutton",
                         variable=self.var_frozen,
                         command=self.on_toggle_freeze).pack(side="left")
