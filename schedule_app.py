@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import json
 import sqlite3
@@ -24,6 +25,11 @@ ARROW_W, ARROW_H = 6, 11   # 패널 접기/펴기 화살표 크기(px) - 좌우 
 ALIGN_KO = {"left": "왼쪽", "center": "가운데", "right": "오른쪽"}
 ALIGN_KEY = {v: k for k, v in ALIGN_KO.items()}
 ANCHOR_MID = {"left": "w", "center": "center", "right": "e"}
+ANCHOR_V = {"top": {"left": "nw", "center": "n", "right": "ne"},
+            "middle": {"left": "w", "center": "center", "right": "e"},
+            "bottom": {"left": "sw", "center": "s", "right": "se"}}
+VALIGN_KO = {"top": "위", "middle": "가운데", "bottom": "아래"}
+VALIGN_KEY = {v: k for k, v in VALIGN_KO.items()}
 ANCHOR_TOP = {"left": "nw", "center": "n", "right": "ne"}
 TITLE_GAP = 8       # 숫자 띠와 제목 사이 기본 간격(px)
 TITLE_CHARS = 5     # 달력 칸에 표시할 제목 최대 글자 수
@@ -100,17 +106,56 @@ def load_reasons():
     return list(DEFAULT_REASONS)
 
 
+def normalize_time(text):
+    """시간 입력 보정: 1430 → 14:30, 930 → 09:30, 9 → 09:00, 14:30 → 14:30. 잘못되면 ValueError"""
+    t = (text or "").strip()
+    if not t:
+        return ""
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", t)
+    if m:
+        hh, mm = int(m.group(1)), int(m.group(2))
+    elif re.fullmatch(r"\d{3,4}", t):
+        hh, mm = int(t[:-2]), int(t[-2:])
+    elif re.fullmatch(r"\d{1,2}", t):
+        hh, mm = int(t), 0
+    else:
+        raise ValueError
+    if hh > 23 or mm > 59:
+        raise ValueError
+    return f"{hh:02d}:{mm:02d}"
+
+
 def check_end(event_dt, end, has_time):
-    """종료 시간 검증(HH:MM, 시작 시간 이후). 비어 있으면 빈 문자열"""
-    end = (end or "").strip()
+    """종료 시간 검증(시작 시간 이후). 비어 있으면 빈 문자열, 정상이면 HH:MM"""
+    end = normalize_time(end)
     if not end:
         return ""
     if not has_time:
         raise ValueError
-    t = dt.datetime.strptime(end, "%H:%M")
-    if t.time() < event_dt.time():
+    if dt.datetime.strptime(end, "%H:%M").time() < event_dt.time():
         raise ValueError
-    return t.strftime("%H:%M")
+    return end
+
+
+def setup_time_combo(cb, var):
+    """시간 콤보박스: 목록을 열면 09:00이 맨 위(값이 있으면 그 값), 포커스를 잃으면 1430 → 14:30 보정"""
+    def scroll():
+        try:
+            pd = cb.tk.call("ttk::combobox::PopdownWindow", str(cb))
+            cur = var.get().strip()
+            idx = TIME_VALUES.index(cur) if cur in TIME_VALUES else TIME_VALUES.index("09:00")
+            cb.tk.call(f"{pd}.f.l", "yview", idx)
+        except (tk.TclError, ValueError):
+            pass
+
+    def fix(_e=None):
+        try:
+            var.set(normalize_time(var.get()))
+        except ValueError:
+            pass
+
+    cb.configure(postcommand=lambda: cb.after(30, scroll))
+    cb.bind("<FocusOut>", fix, add="+")
 
 
 def time_text(event_dt_str, alert, end_time):
@@ -131,7 +176,59 @@ def make_time_row(parent, row, v_start, v_end):
     ttk.Label(fr, text="~").pack(side="left", padx=10)
     b = ttk.Combobox(fr, textvariable=v_end, values=TIME_VALUES, width=9, height=12)
     b.pack(side="left")
+    setup_time_combo(a, v_start)
+    setup_time_combo(b, v_end)
     return a, b
+
+
+class ScrollFrame(ttk.Frame):
+    """세로 스크롤이 되는 프레임 (내용이 창보다 클 때만 스크롤바 표시). 내용은 .inner에 배치"""
+
+    def __init__(self, parent, padding=12):
+        super().__init__(parent)
+        self.canvas = tk.Canvas(self, highlightthickness=0, bd=0)
+        self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.inner = ttk.Frame(self.canvas, padding=padding)
+        self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.canvas.configure(yscrollcommand=self._on_scroll)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.inner.bind("<Configure>", self._on_inner)
+        self.canvas.bind("<Configure>", self._on_canvas)
+        self.bind_all("<MouseWheel>", self._on_wheel, add="+")
+        self._sync_bg()
+
+    def _sync_bg(self):
+        try:
+            self.canvas.configure(bg=ttk.Style().lookup("TFrame", "background") or T["bg"])
+        except tk.TclError:
+            pass
+
+    def _on_inner(self, _e=None):
+        self._sync_bg()
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def _on_canvas(self, e):
+        self.canvas.itemconfigure(self._win, width=e.width)
+
+    def _on_scroll(self, lo, hi):
+        if float(lo) <= 0.0 and float(hi) >= 1.0:
+            self.vsb.pack_forget()
+        elif not self.vsb.winfo_ismapped():
+            self.vsb.pack(side="right", fill="y")
+        self.vsb.set(lo, hi)
+
+    def _on_wheel(self, e):
+        try:
+            if not self.winfo_exists() or not self.vsb.winfo_ismapped():
+                return
+            w = self.winfo_containing(e.x_root, e.y_root)
+            while w is not None and w is not self:
+                w = w.master
+            if w is self:
+                self.canvas.yview_scroll(-int(e.delta / 120) or (-1 if e.delta > 0 else 1),
+                                         "units")
+        except (tk.TclError, KeyError):
+            pass
 
 
 def set_titlebar_color(win, bg=None, fg=None):
@@ -422,6 +519,9 @@ class WeekendCalendar(Calendar):
     num_align = "center"
     title_align = "center"
     title_gap = TITLE_GAP
+    title_pad = None          # 좌우 여백(px), None이면 자동
+    title_pad_bottom = 0      # 아래쪽 여백(px)
+    title_valign = "top"      # top / middle / bottom
     _label_day = {}
     _badges = {}
     _titled = set()
@@ -486,7 +586,7 @@ class WeekendCalendar(Calendar):
             if area < 60:
                 return FIXED_LINES
             cell_h = area / len(self._calendar)
-            n = int((cell_h - badge_h - self.title_gap - 4) // tl_h)
+            n = int((cell_h - badge_h - self.title_gap - self.title_pad_bottom - 4) // tl_h)
             return max(2, min(12, n))
         except Exception:
             return FIXED_LINES
@@ -508,7 +608,7 @@ class WeekendCalendar(Calendar):
         fixed = self.fixed_height and self.show_titles
         tl_h = (tfont or tkfont.nametofont("TkDefaultFont")).metrics("linespace")
         nlines = self._fixed_lines(badge_h, tl_h) if fixed else FIXED_LINES
-        fixed_total = badge_h + self.title_gap + nlines * tl_h
+        fixed_total = badge_h + self.title_gap + self.title_pad_bottom + nlines * tl_h
         for week in self._calendar:
             for col, label in enumerate(week):
                 try:
@@ -539,7 +639,7 @@ class WeekendCalendar(Calendar):
                 except ValueError:
                     pass
                 if names:
-                    lines = [self._fit_line(t, sf, max_chars, self._fit_px_args(0 if self.title_align == "center" else 4))
+                    lines = [self._fit_line(t, sf, max_chars, self._fit_px_args(self._title_pad()))
                              for t, sf in names]
                     if fixed:
                         if len(lines) > nlines:
@@ -548,12 +648,12 @@ class WeekendCalendar(Calendar):
                         lines += [" "] * (nlines - len(lines))
                     shown = "\n".join(lines)
                     self._titled.add(label)
-                    tx = 0 if self.title_align == "center" else 4
+                    tx = self._title_pad()
                     label.configure(text=shown, width=CELL_WIDTH,
                                     justify=self.title_align,
-                                    anchor=ANCHOR_TOP[self.title_align],
+                                    anchor=ANCHOR_V[self.title_valign][self.title_align],
                                     font=tfont or self._f0,
-                                    padding=(tx, badge_h + self.title_gap, tx, 0))
+                                    padding=(tx, badge_h + self.title_gap, tx, self.title_pad_bottom))
                     badge = self._get_badge(label)
                     num_fg = (T["sun"] if col == 0 else T["sat"] if col == 6
                               else (T.get("weekday_fg") or T.get("num_fg", "#000000")))
@@ -785,6 +885,11 @@ class WeekendCalendar(Calendar):
             self._display_calendar()
         except Exception:
             pass
+
+    def _title_pad(self):
+        if self.title_pad is not None:
+            return self.title_pad
+        return 0 if self.title_align == "center" else 4
 
     def _cell_width_px(self):
         """달력 날짜 칸의 실제 가로 폭(px). 아직 배치 전이면 0"""
@@ -1147,6 +1252,9 @@ class App(tk.Tk):
             pass
         self.cal.title_size = self.settings.get("title_size")
         self.cal.title_gap = self.settings.get("title_gap", TITLE_GAP)
+        self.cal.title_pad = self.settings.get("title_pad")
+        self.cal.title_pad_bottom = self.settings.get("title_pad_bottom", 0)
+        self.cal.title_valign = self.settings.get("title_valign", "top")
         self.cal.num_align = self.settings.get("num_align", "center")
         self.cal.title_align = self.settings.get("title_align", "center")
         self.cal.color_headers()
@@ -1423,7 +1531,23 @@ class App(tk.Tk):
         save_settings(self.settings)
         self.apply_theme(self.theme_name, save=False)
 
+    def on_title_layout(self):
+        pad = self.var_title_pad.get()
+        if pad.isdigit():
+            self.settings["title_pad"] = int(pad)
+        else:
+            self.settings.pop("title_pad", None)
+        self.settings["title_pad_bottom"] = int(self.var_title_bottom.get())
+        self.settings["title_valign"] = VALIGN_KEY.get(self.var_title_valign.get(), "top")
+        save_settings(self.settings)
+        self.apply_theme(self.theme_name, save=False)
+
     def reset_colors(self):
+        for k in ("title_pad", "title_pad_bottom", "title_valign"):
+            self.settings.pop(k, None)
+        self.var_title_pad.set("자동")
+        self.var_title_bottom.set("0")
+        self.var_title_valign.set("위")
         self.settings.pop("colors", None)
         self.settings.pop("title_gap", None)
         self.var_title_gap.set(str(TITLE_GAP))
@@ -1458,8 +1582,9 @@ class App(tk.Tk):
         nb = ttk.Notebook(win)
         nb.pack(fill="both", expand=True, padx=8, pady=8)
 
-        tab_view = ttk.Frame(nb, padding=12)
-        nb.add(tab_view, text="화면 설정")
+        sf_view = ScrollFrame(nb)
+        nb.add(sf_view, text="화면 설정")
+        tab_view = sf_view.inner
         ttk.Label(tab_view, text="화면 테마 (선택 즉시 적용·저장)").pack(anchor="w", pady=(0, 8))
         self.var_theme = tk.StringVar(value=self.theme_name)
         for name, th in THEMES.items():
@@ -1503,8 +1628,9 @@ class App(tk.Tk):
                         style="V.TCheckbutton", variable=self.var_month_move,
                         command=self.on_toggle_month_move).pack(anchor="w", pady=2)
 
-        tab_cal = ttk.Frame(nb, padding=12)
-        nb.add(tab_cal, text="달력 설정")
+        sf_cal = ScrollFrame(nb)
+        nb.add(sf_cal, text="달력 설정")
+        tab_cal = sf_cal.inner
 
         box_color = ttk.LabelFrame(tab_cal, text="색상 (변경 즉시 적용·저장)", padding=8)
         box_color.pack(fill="x")
@@ -1554,6 +1680,36 @@ class App(tk.Tk):
         gap_cb.pack(side="left", padx=6)
         gap_cb.bind("<<ComboboxSelected>>", lambda e: self.on_title_gap())
 
+        nums = [str(v) for v in range(0, 21)]
+        pad_row = ttk.Frame(box_title)
+        pad_row.pack(fill="x", pady=3)
+        ttk.Label(pad_row, text="제목 좌우 여백(px)", width=24).pack(side="left")
+        self.var_title_pad = tk.StringVar(
+            value=str(self.settings["title_pad"]) if self.settings.get("title_pad") is not None
+            else "자동")
+        pad_cb = ttk.Combobox(pad_row, textvariable=self.var_title_pad, width=8,
+                              state="readonly", values=["자동"] + nums)
+        pad_cb.pack(side="left", padx=6)
+        pad_cb.bind("<<ComboboxSelected>>", lambda e: self.on_title_layout())
+        bot_row = ttk.Frame(box_title)
+        bot_row.pack(fill="x", pady=3)
+        ttk.Label(bot_row, text="제목 아래쪽 여백(px)", width=24).pack(side="left")
+        self.var_title_bottom = tk.StringVar(
+            value=str(self.settings.get("title_pad_bottom", 0)))
+        bot_cb = ttk.Combobox(bot_row, textvariable=self.var_title_bottom, width=8,
+                              state="readonly", values=nums)
+        bot_cb.pack(side="left", padx=6)
+        bot_cb.bind("<<ComboboxSelected>>", lambda e: self.on_title_layout())
+        va_row = ttk.Frame(box_title)
+        va_row.pack(fill="x", pady=3)
+        ttk.Label(va_row, text="제목 세로 위치", width=24).pack(side="left")
+        self.var_title_valign = tk.StringVar(
+            value=VALIGN_KO.get(self.settings.get("title_valign", "top"), "위"))
+        va_cb = ttk.Combobox(va_row, textvariable=self.var_title_valign, width=8,
+                             state="readonly", values=list(VALIGN_KO.values()))
+        va_cb.pack(side="left", padx=6)
+        va_cb.bind("<<ComboboxSelected>>", lambda e: self.on_title_layout())
+
         box_align = ttk.LabelFrame(tab_cal, text="글자 정렬", padding=8)
         box_align.pack(fill="x", pady=(10, 0))
         self.var_align = {}
@@ -1582,6 +1738,16 @@ class App(tk.Tk):
 
         ttk.Button(win, text="닫기", command=win.destroy).pack(pady=(0, 8))
 
+        win.update_idletasks()
+        need = max(sf_view.inner.winfo_reqheight(), sf_cal.inner.winfo_reqheight()) + 120
+        w = 480
+        h = max(600, min(need, self.winfo_screenheight() - 120))
+        x = self.winfo_rootx() + (self.winfo_width() - w) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - h) // 2
+        x = max(0, min(x, self.winfo_screenwidth() - w))
+        y = max(0, min(y, self.winfo_screenheight() - h - 60))
+        win.geometry(f"{w}x{h}+{x}+{y}")
+        win.minsize(380, 320)
         win.update_idletasks()
         win.attributes("-topmost", bool(self.settings.get("main_topmost", False)))
         win.deiconify()
@@ -1706,7 +1872,11 @@ class App(tk.Tk):
         title = self.var_title.get().strip()
         if not title:
             return messagebox.showwarning("입력 오류", "제목을 입력하세요.")
-        start = self.var_time.get().strip()
+        try:
+            start = normalize_time(self.var_time.get())
+            self.var_time.set(start)
+        except ValueError:
+            start = "?"
         has_time = bool(start)
         try:
             event_dt = dt.datetime.strptime(
@@ -1831,7 +2001,11 @@ class App(tk.Tk):
             if not title:
                 messagebox.showwarning("입력 오류", "제목을 입력하세요.", parent=win)
                 return
-            start = v_time.get().strip()
+            try:
+                start = normalize_time(v_time.get())
+                v_time.set(start)
+            except ValueError:
+                start = "?"
             try:
                 event_dt = dt.datetime.strptime(f"{date_str} {start or '00:00'}", FMT)
                 end_time = check_end(event_dt, v_end.get(), bool(start))

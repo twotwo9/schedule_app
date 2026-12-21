@@ -20,11 +20,13 @@
   "main_topmost": false,
   "main_lock_size": false,
   "win_geom": {
-    "x": 661,
+    "x": 555,
     "y": 0,
-    "w": 1242,
+    "w": 1348,
     "h": 798
   },
-  "frozen": false,
-  "pos_btn_lock": true
+  "frozen": true,
+  "pos_btn_lock": true,
+  "title_pad_bottom": 0,
+  "title_valign": "top"
 }
