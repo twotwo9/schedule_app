@@ -463,6 +463,108 @@ def lunar_text(date_str):
         return "음력 (변환 실패)"
 
 
+# ---------- 공휴일 (인터넷 없이 계산) ----------
+_LUNAR_TABLE = {   # 양력 날짜: 설날 / 부처님오신날 / 추석 (음력 변환 모듈이 없을 때의 대비용)
+    2024: ((2, 10), (5, 15), (9, 17)), 2025: ((1, 29), (5, 5), (10, 6)),
+    2026: ((2, 17), (5, 24), (9, 25)), 2027: ((2, 7), (5, 13), (9, 15)),
+    2028: ((1, 26), (5, 2), (10, 3)), 2029: ((2, 13), (5, 20), (9, 22)),
+    2030: ((2, 3), (5, 9), (9, 12))}
+_BUILTIN_EXTRA = {dt.date(2026, 6, 3): "지방선거일", dt.date(2028, 4, 12): "국회의원선거일"}
+_HOL_CACHE = {}
+
+
+def _lunar_to_solar(year, month, day):
+    if _LUNAR is not None:
+        try:
+            if _LUNAR.setLunarDate(year, month, day, False):
+                y, m, d = (int(v) for v in _LUNAR.SolarIsoFormat().split("-"))
+                return dt.date(y, m, d)
+        except Exception:
+            pass
+    return None
+
+
+def _extra_holidays():
+    """holidays_extra.txt: '2026-06-03, 지방선거일' 형식으로 임시공휴일·선거일 등을 추가"""
+    out = {}
+    path = os.path.join(BASE_DIR, "holidays_extra.txt")
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                d, _, name = line.partition(",")
+                try:
+                    out[dt.datetime.strptime(d.strip(), "%Y-%m-%d").date()] = name.strip() or "공휴일"
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return out
+
+
+def korean_holidays(year):
+    """{날짜: 이름} 해당 연도의 법정 공휴일(대체공휴일 포함)"""
+    if year in _HOL_CACHE:
+        return _HOL_CACHE[year]
+    D = dt.date
+    one = dt.timedelta(days=1)
+    hol, blocks = {}, []            # blocks: 설날·추석처럼 연휴 묶음(일요일/타 공휴일 겹침 시 대체)
+    fixed = {(1, 1): "신정", (3, 1): "삼일절", (5, 5): "어린이날", (6, 6): "현충일",
+             (8, 15): "광복절", (10, 3): "개천절", (10, 9): "한글날", (12, 25): "성탄절"}
+    if year >= 2026:
+        fixed[(5, 1)] = "노동절"
+        fixed[(7, 17)] = "제헌절"
+    for (m, d), n in fixed.items():
+        hol[D(year, m, d)] = n
+    fixed_set = set(hol)
+    tab = _LUNAR_TABLE.get(year)
+    seol = _lunar_to_solar(year, 1, 1) or (D(year, *tab[0][:2]) if tab else None)
+    buddha = _lunar_to_solar(year, 4, 8) or (D(year, *tab[1]) if tab else None)
+    chu = _lunar_to_solar(year, 8, 15) or (D(year, *tab[2]) if tab else None)
+    if buddha:
+        hol[buddha] = "부처님오신날"
+    for base, name in ((seol, "설날"), (chu, "추석")):
+        if base:
+            days = [base - one, base, base + one]
+            for i, x in enumerate(days):
+                hol[x] = name if i == 1 else name + " 연휴"
+            blocks.append(days)
+    extra = dict(_BUILTIN_EXTRA)
+    extra.update(_extra_holidays())
+    hol.update({k: v for k, v in extra.items() if k.year == year})
+    base_set = set(hol)
+    subs = {}
+
+    def free(x):
+        return x.weekday() < 5 and x not in base_set and x not in subs
+
+    def add_sub(last, name):
+        x = last + one
+        while not free(x):
+            x += one
+        subs[x] = "대체공휴일(" + name + ")"
+
+    weekend_rule = {"삼일절", "광복절", "개천절", "한글날", "성탄절", "부처님오신날",
+                    "어린이날", "노동절", "제헌절"}
+    for x in sorted(k for k, v in hol.items() if v in weekend_rule):
+        if x.weekday() >= 5:
+            add_sub(x, hol[x])
+    if buddha and buddha in fixed_set and buddha.weekday() < 5:     # 부처님오신날=어린이날 등 겹침
+        add_sub(buddha, "부처님오신날")
+    for days in blocks:                 # 설날·추석: 일요일 또는 다른 공휴일과 겹치면 대체
+        if any(x.weekday() == 6 or x in fixed_set for x in days):
+            add_sub(days[-1], hol[days[1]])
+    hol.update(subs)
+    _HOL_CACHE[year] = hol
+    return hol
+
+
+def holiday_name(d):
+    return korean_holidays(d.year).get(d)
+
+
 def contrast(hex_color):
     h = hex_color.lstrip("#")
     r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
@@ -794,6 +896,9 @@ class WeekendCalendar(Calendar):
                     d = self.date(self._date.year, self._date.month, day)
                 except (ValueError, tk.TclError):
                     continue
+                if getattr(self, "show_holidays", True) and holiday_name(d):
+                    label.configure(foreground=T["sun"])      # 공휴일은 일요일과 같은 색
+                    continue
                 if col == 0:
                     fg = T["sun"]
                 elif col == 6:
@@ -865,8 +970,13 @@ class WeekendCalendar(Calendar):
                 elif month == 13:
                     year, month = year + 1, 1
                 try:
-                    tag = self.marks.get(self.date(year, month, day))
+                    d_other = self.date(year, month, day)
+                    tag = self.marks.get(d_other)
                 except ValueError:
+                    continue
+                if (not tag and getattr(self, "show_holidays", True)
+                        and holiday_name(d_other)):
+                    label.configure(foreground=T["sun_l"])
                     continue
                 if tag == "today":
                     label.configure(background=T["today"])   # 숫자 색은 바꾸지 않음
@@ -1250,6 +1360,7 @@ class App(tk.Tk):
         chk.pack(fill="x")
         self.var_show_titles = tk.BooleanVar(value=self.settings.get("show_titles", True))
         self.cal.show_titles = self.var_show_titles.get()
+        self.cal.show_holidays = bool(self.settings.get("show_holidays", True))
         ttk.Checkbutton(chk, text="제목 표시", style="V.TCheckbutton",
                         variable=self.var_show_titles,
                         command=self.on_toggle_titles).grid(
@@ -2007,6 +2118,13 @@ class App(tk.Tk):
             cb.bind("<<ComboboxSelected>>",
                     lambda e, k=key, v=var: self.on_align(k, v))
 
+        box_hol = ttk.LabelFrame(tab_cal, text="국경일 표시", padding=10)
+        box_hol.pack(fill="x", pady=(12, 0))
+        self.var_holidays = tk.BooleanVar(value=self.cal.show_holidays)
+        ttk.Checkbutton(box_hol, text="달력에 국경일·공휴일 표시 (날짜 빨간색, 이름은 상세 현황 제목에)",
+                        style="V.TCheckbutton", variable=self.var_holidays,
+                        command=self.on_toggle_holidays).pack(anchor="w")
+
         box_rows = ttk.LabelFrame(tab_cal, text="상세 현황 창 크기", padding=10)
         box_rows.pack(fill="x", pady=(12, 0))
         rrow = ttk.Frame(box_rows)
@@ -2018,6 +2136,9 @@ class App(tk.Tk):
         rows_cb.pack(side="left", padx=6)
         rows_cb.bind("<<ComboboxSelected>>", lambda e: self.on_detail_rows())
         ttk.Label(rrow, text="(기본 10칸)").pack(side="left")
+
+        for _b in (box_rows, box_align, box_hol):      # 상단 순서: 창 크기, 글자 정렬, 국경일
+            _b.pack_configure(before=box_color, pady=(0, 10))
 
         ttk.Button(tab_cal, text="기본값으로 되돌리기",
                    command=self.reset_colors).pack(anchor="w", pady=(12, 0))
@@ -2167,7 +2288,15 @@ class App(tk.Tk):
 
     def refresh_list(self):
         date_str = self.cal.get_date()
-        self.form.configure(text=f"일정 추가 (양력 {date_str} / {lunar_text(date_str)})")
+        try:
+            hol = (holiday_name(dt.datetime.strptime(date_str, "%Y-%m-%d").date())
+                   if self.cal.show_holidays else None)
+        except (ValueError, AttributeError):
+            hol = None
+        self.form.configure(
+            text=f"일정 추가 (양력 {date_str} / {lunar_text(date_str)})"
+                 + (f" · {hol}" if hol else ""))
+        self.detail_box.configure(text="상세 현황" + (f" · {hol}" if hol else ""))
         self.tree.delete(*self.tree.get_children())
         for n, r in enumerate(events_covering(self.cal.get_date()), 1):
             self.tree.insert("", "end", iid=str(r["id"]), values=(
@@ -2729,6 +2858,16 @@ class App(tk.Tk):
                     ln.place_forget()
         except Exception:
             pass
+
+    def on_toggle_holidays(self):
+        self.cal.show_holidays = self.var_holidays.get()
+        self.settings["show_holidays"] = self.cal.show_holidays
+        save_settings(self.settings)
+        try:
+            self.cal._display_calendar()
+        except Exception:
+            pass
+        self.refresh_list()
 
     def apply_detail_rows(self):
         try:

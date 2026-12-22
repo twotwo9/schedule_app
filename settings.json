@@ -58,5 +58,6 @@
   "duty_pout_body_color": "#c0c0c0",
   "duty_man_body_color": "#c0c0c0",
   "duty_man_multi_color": "#9f9fff",
-  "detail_rows": 8
+  "detail_rows": 8,
+  "show_holidays": true
 }
