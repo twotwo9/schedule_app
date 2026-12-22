@@ -20,8 +20,8 @@
   "main_topmost": false,
   "main_lock_size": false,
   "win_geom": {
-    "x": 596,
-    "y": 4,
+    "x": 598,
+    "y": 0,
     "w": 1312,
     "h": 885
   },
@@ -57,5 +57,6 @@
   "duty_work_body_color": "#c0c0c0",
   "duty_pout_body_color": "#c0c0c0",
   "duty_man_body_color": "#c0c0c0",
-  "duty_man_multi_color": "#9f9fff"
+  "duty_man_multi_color": "#9f9fff",
+  "detail_rows": 8
 }

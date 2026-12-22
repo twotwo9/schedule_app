@@ -1,4 +1,5 @@
 import os
+import subprocess
 import re
 import sys
 import json
@@ -1169,6 +1170,7 @@ class App(tk.Tk):
             self.tree.heading(col, text=text)
             self.tree.column(col, width=w, anchor="center")
         self.tree.pack(fill="x")
+        self.apply_detail_rows()
         self.tree_lines = [tk.Frame(self.tree, width=1, bd=0, highlightthickness=0)
                            for _ in range(len(cols) - 1)]
         self.tree_hlines = []
@@ -1181,9 +1183,11 @@ class App(tk.Tk):
         self.update_tree_lines()
         act = ttk.Frame(detail)
         act.pack(fill="x", pady=4)
-        ttk.Button(act, text="선택 일정 수정", command=self.on_edit).pack(
+        ttk.Button(act, text="선택 수정", command=self.on_edit).pack(
             side="left", expand=True, fill="x", padx=(0, 2))
-        ttk.Button(act, text="선택 일정 삭제", command=self.on_delete).pack(
+        ttk.Button(act, text="선택 삭제", command=self.on_delete).pack(
+            side="left", expand=True, fill="x", padx=(2, 2))
+        ttk.Button(act, text="전체 삭제", command=self.on_delete_all).pack(
             side="left", expand=True, fill="x", padx=(2, 0))
 
         form = self.form = ttk.LabelFrame(right, text="일정 추가 (선택한 날짜)")
@@ -1607,7 +1611,7 @@ class App(tk.Tk):
 
     def _tag_lockdown(self, w):
         try:
-            if w is not self.chk_lock:
+            if w is not self.chk_lock and w is not self.btn_panel:
                 tags = w.bindtags()
                 if "Lockdown" not in tags:
                     w.bindtags(("Lockdown",) + tuple(tags))
@@ -2001,6 +2005,18 @@ class App(tk.Tk):
             cb.bind("<<ComboboxSelected>>",
                     lambda e, k=key, v=var: self.on_align(k, v))
 
+        box_rows = ttk.LabelFrame(tab_cal, text="상세 현황 창 크기", padding=10)
+        box_rows.pack(fill="x", pady=(12, 0))
+        rrow = ttk.Frame(box_rows)
+        rrow.pack(fill="x", pady=3)
+        ttk.Label(rrow, text="표시 칸 수(줄)", width=24).pack(side="left")
+        self.var_detail_rows = tk.StringVar(value=str(self.settings.get("detail_rows", 10)))
+        rows_cb = ttk.Combobox(rrow, textvariable=self.var_detail_rows, width=8,
+                               state="readonly", values=[str(v) for v in range(3, 31)])
+        rows_cb.pack(side="left", padx=6)
+        rows_cb.bind("<<ComboboxSelected>>", lambda e: self.on_detail_rows())
+        ttk.Label(rrow, text="(기본 10칸)").pack(side="left")
+
         ttk.Button(tab_cal, text="기본값으로 되돌리기",
                    command=self.reset_colors).pack(anchor="w", pady=(12, 0))
         self.refresh_swatches()
@@ -2081,10 +2097,20 @@ class App(tk.Tk):
 
         tab_info = ttk.Frame(nb, padding=12)
         nb.add(tab_info, text="정보")
-        for text in (f"DB 파일:\n{DB_PATH}", f"설정 파일:\n{SETTINGS_PATH}",
-                     f"사유 목록 파일:\n{REASONS_PATH}", f"제목 목록 파일:\n{TITLES_PATH}"):
-            ttk.Label(tab_info, text=text, wraplength=320, justify="left").pack(
-                anchor="w", pady=6)
+        ttk.Label(tab_info, text=f"DB 파일:\n{DB_PATH}", wraplength=320, justify="left").pack(
+            anchor="w", pady=6)
+        ttk.Label(tab_info, text=f"설정 파일:\n{SETTINGS_PATH}", wraplength=320,
+                  justify="left").pack(anchor="w", pady=6)
+        for title, path in (("사유 목록 파일", REASONS_PATH),
+                            ("제목 목록 파일", TITLES_PATH), ("재적 명단 파일", ROSTER_PATH),
+                            ("근무자 상태 목록 파일", STATUS_PATH)):
+            row = ttk.Frame(tab_info)
+            row.pack(fill="x", pady=6)
+            ttk.Label(row, text=f"{title}:\n{path}", wraplength=270, justify="left").pack(
+                side="left", fill="x", expand=True)
+            ttk.Button(row, text="파일 열기", width=10,
+                       command=lambda p=path: self.open_in_notepad(p)).pack(
+                side="right", padx=(6, 0))
 
         ttk.Button(win, text="닫기", command=win.destroy).pack(pady=(0, 8))
 
@@ -2702,6 +2728,33 @@ class App(tk.Tk):
         except Exception:
             pass
 
+    def apply_detail_rows(self):
+        try:
+            n = max(3, min(30, int(self.settings.get("detail_rows", 10))))
+            self.tree.configure(height=n)
+            self.after_idle(self.update_tree_lines)
+        except (tk.TclError, ValueError, AttributeError):
+            pass
+
+    def on_detail_rows(self):
+        try:
+            self.settings["detail_rows"] = int(self.var_detail_rows.get())
+        except ValueError:
+            return
+        save_settings(self.settings)
+        self.apply_detail_rows()
+
+    def open_in_notepad(self, path):
+        if not os.path.exists(path):
+            return messagebox.showinfo("파일 없음", f"아직 만들어지지 않은 파일입니다.\n{path}")
+        try:
+            subprocess.Popen(["notepad.exe", path])
+        except OSError:
+            try:
+                os.startfile(path)
+            except Exception as e:
+                messagebox.showerror("열기 실패", str(e))
+
     def on_toggle_fixed_h(self):
         self.cal.fixed_height = self.var_fixed_h.get()
         self.settings["fixed_height"] = self.var_fixed_h.get()
@@ -3080,6 +3133,22 @@ class App(tk.Tk):
             delete_event(eid)
             if self.editing_id == eid:
                 self.end_edit()
+        self.refresh_marks()
+        self.refresh_list()
+
+    def on_delete_all(self):
+        """상세 현황에 표시된 모든 일정 삭제"""
+        ids = [int(i) for i in self.tree.get_children()]
+        if not ids:
+            return messagebox.showinfo("전체 삭제", "삭제할 일정이 없습니다.")
+        msg = (f"{self.cal.get_date()} 상세 현황의 일정 {len(ids)}건을 모두 삭제할까요?\n"
+               "(여러 날 일정은 기간 전체가 삭제됩니다.)")
+        if not messagebox.askyesno("전체 삭제", msg, icon="warning"):
+            return
+        for eid in ids:
+            delete_event(eid)
+        if self.editing_id in ids:
+            self.end_edit()
         self.refresh_marks()
         self.refresh_list()
 
