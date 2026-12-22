@@ -33,15 +33,28 @@
   "box_detail_bold": true,
   "box_form_bold": true,
   "box_duty_bold": true,
-  "box_detail_color": "#ffff00",
-  "box_form_color": "#ffff00",
-  "box_duty_color": "#ffff00",
+  "box_detail_color": "#f4f400",
+  "box_form_color": "#f4f400",
+  "box_duty_color": "#f4f400",
   "duty_overrides": {
     "2026-12-22": {
       "이여행": "소장",
-      "박동열": "기타",
+      "박동열": "업무지원",
       "박주형": "과지원",
       "이우건": "조합업무"
     }
-  }
+  },
+  "duty_work_color": "#a2a2ff",
+  "duty_work_head_color": "#00ca00",
+  "duty_pin_head_color": "#00ca00",
+  "duty_pin_body_color": "#c0c0c0",
+  "duty_pout_head_color": "#00ca00",
+  "duty_man_head_color": "#00ca00",
+  "duty_work_head_bold": true,
+  "duty_pin_head_bold": true,
+  "duty_pout_head_bold": true,
+  "duty_man_head_bold": true,
+  "duty_work_body_color": "#c0c0c0",
+  "duty_pout_body_color": "#c0c0c0",
+  "duty_man_body_color": "#c0c0c0"
 }

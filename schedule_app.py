@@ -105,14 +105,36 @@ def _load_list(path, defaults, header):
     return list(defaults)
 
 
+_TIME_RANGE = re.compile(r"(\d{1,2})\s*:\s*(\d{2})\s*[~\-]\s*(\d{1,2})\s*:\s*(\d{2})")
+
+
+def load_reason_rules():
+    """absence_reasons.txt 한 줄: '사유' 또는 '사유, 9:00 ~ 18:00' 또는 '사유, x'
+    반환: [(사유, 규칙)] / 규칙 = ('x')=휴가 아님, (시작, 종료)=부재 시간, None=등록한 일정 시간 사용"""
+    out = []
+    for line in _load_list(REASONS_PATH, DEFAULT_REASONS,
+                           "# 부재중 사유 목록 - 한 줄에 하나씩 입력 (저장 후 풀다운을 다시 열면 반영)\n"
+                           "# 형식: 사유, 9:00 ~ 18:00  (부재 시간) / 사유, x  (휴가 아님) / 사유  (등록한 시간 사용)"):
+        name, _, rest = line.partition(",")
+        name, rest = name.strip(), rest.strip()
+        if not name:
+            continue
+        if rest.lower() == "x":
+            rule = "x"
+        else:
+            m = _TIME_RANGE.search(rest)
+            rule = (f"{int(m[1]):02d}:{m[2]}", f"{int(m[3]):02d}:{m[4]}") if m else None
+        out.append((name, rule))
+    return out
+
+
 def load_reasons():
-    return [""] + _load_list(
-        REASONS_PATH, DEFAULT_REASONS,
-        "# 부재중 사유 목록 - 한 줄에 하나씩 입력 (저장 후 풀다운을 다시 열면 반영)")
+    return [""] + [n for n, _ in load_reason_rules()]
 
 
+WORK_START, WORK_END = "09:00", "18:00"   # 근무 시간 (부재 시간 판정 기준)
 STATUS_PATH = os.path.join(BASE_DIR, "duty_statuses.txt")
-DEFAULT_STATUS = ["병가", "장례", "결혼", "육아휴가", "출장", "교육", "휴가", "오전반차", "오후반차", "출근"]
+DEFAULT_STATUS = ["병가", "장례", "결혼", "육아휴가", "출장", "교육", "휴가", "출근"]
 ROSTER_PATH = os.path.join(BASE_DIR, "staff_roster.txt")
 DEFAULT_ROSTER = ["이여행", "고윤철", "박동열", "박행철", "손창오", "윤건호", "신기영",
                   "박주형", "전준혁", "조영호", "민정환", "이승훈", "이우건", "장현수",
@@ -1063,6 +1085,10 @@ def make_calendar(parent):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
+        try:
+            self.attributes("-alpha", 0.0)       # 구성이 끝날 때까지 투명 (화면이 흐르는 현상 방지)
+        except tk.TclError:
+            pass
         self.title("< 일정 기록 / 관리 >     ## 동대문구청 치수과 출장소 ##     [2026.12.19개발]      ** Designed by PDY **")
         self.geometry("1000x640")
         self.settings = load_settings()
@@ -1195,15 +1221,22 @@ class App(tk.Tk):
 
         duty = self.duty_box = ttk.LabelFrame(right, text="금일 근무자 현황")
         duty.pack(fill="x", pady=(0, 6), before=chk)
-        self.lbl_work = ttk.Label(duty, justify="left", wraplength=330)
+        self._wrap_specs = {}
+        self.lbl_work = self._make_duty_text(duty)
         self.lbl_work.pack(anchor="w", padx=6, pady=(4, 2), fill="x")
-        self.lbl_pm = ttk.Label(duty, justify="left", wraplength=330)
-        self.lbl_pm.pack(anchor="w", padx=6, pady=(14, 4), fill="x")
+        self.lbl_pm_in = self._make_duty_text(duty)
+        self.lbl_pm_in.pack(anchor="w", padx=6, pady=(14, 2), fill="x")
+        self.lbl_pm_out = self._make_duty_text(duty)
+        self.lbl_pm_out.pack(anchor="w", padx=6, pady=(0, 4), fill="x")
         foot = ttk.Frame(duty)
         foot.pack(side="bottom", fill="x", padx=6, pady=(10, 3))
         ttk.Button(foot, text="설정", command=self.open_duty_settings).pack(side="right")
-        self.lbl_manual = ttk.Label(foot, justify="left", wraplength=260)
+        self.lbl_manual = self._make_duty_text(foot)
         self.lbl_manual.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.duty_labels = {"work": self.lbl_work, "pin": self.lbl_pm_in,
+                            "pout": self.lbl_pm_out, "man": self.lbl_manual}
+        self.apply_duty_fonts()
+
         self.update_duty()
         self._duty_loop()
 
@@ -1234,6 +1267,15 @@ class App(tk.Tk):
         self.bind_all("<Button-1>", self.on_day_click, add="+")
         self.apply_window_fix()
         self.after(300, self.apply_freeze)
+        self.update_idletasks()
+        self.after(450, self._reveal_main)
+
+    def _reveal_main(self):
+        try:
+            self.update_idletasks()
+            self.attributes("-alpha", 1.0)
+        except tk.TclError:
+            pass
 
     # ----- 테마 -----
     def apply_theme(self, name, save=True):
@@ -1344,6 +1386,7 @@ class App(tk.Tk):
 
         self.apply_detail_style()
         self.apply_box_titles()
+        self.apply_duty_fonts()
         if self.settings_win is not None and self.settings_win.winfo_exists():
             self.settings_win.configure(bg=T["bg"])
             self.refresh_swatches()
@@ -1912,6 +1955,80 @@ class App(tk.Tk):
                    command=self.reset_colors).pack(anchor="w", pady=(12, 0))
         self.refresh_swatches()
 
+        tab_duty = ttk.Frame(nb, padding=12)
+        nb.add(tab_duty, text="근무자 설정")
+        box_sw = ttk.LabelFrame(tab_duty, text="근무자 명단 변경 시간", padding=10)
+        box_sw.pack(fill="x")
+        ttk.Label(box_sw, justify="left", wraplength=340,
+                  text="이 시간 전에는 오전 근무자, 이 시간부터는 오후 근무자 명단이 "
+                       "표시됩니다. (기본 12:00)").pack(anchor="w", pady=(0, 8))
+        row_sw = ttk.Frame(box_sw)
+        row_sw.pack(anchor="w")
+        v_sw = tk.StringVar(value=self.duty_switch_time())
+        cb_sw = ttk.Combobox(row_sw, textvariable=v_sw, values=TIME_VALUES, width=9, height=12)
+        cb_sw.pack(side="left")
+        setup_time_combo(cb_sw, v_sw)
+
+        def apply_switch(val=None):
+            try:
+                t = normalize_time(v_sw.get if val is None else val)
+            except ValueError:
+                t = ""
+            if not t:
+                return messagebox.showwarning("입력 오류", "시간을 00:00~23:59 형식으로 입력하세요.",
+                                              parent=self.settings_win)
+            v_sw.set(t)
+            self.settings["duty_switch"] = t
+            save_settings(self.settings)
+            self.update_duty()
+
+        ttk.Button(row_sw, text="적용", command=lambda: apply_switch(v_sw.get())).pack(
+            side="left", padx=(8, 4))
+        ttk.Button(row_sw, text="기본(12:00)", command=lambda: apply_switch("12:00")).pack(
+            side="left")
+        cb_sw.bind("<Return>", lambda e: apply_switch(v_sw.get()))
+
+        box_df = ttk.LabelFrame(tab_duty, text="근무자 현황 글꼴 (변경 즉시 적용·저장)", padding=10)
+        box_df.pack(fill="x", pady=(14, 0))
+        self.duty_swatches = {}
+        base_sz = abs(int(tkfont.nametofont("TkDefaultFont").cget("size")))
+        for key, label in self.DUTY_FONT_ITEMS:
+            ttk.Label(box_df, text=label).pack(anchor="w", pady=(6, 0))
+            for part, pname in self.DUTY_PARTS:
+                kp = f"{key}_{part}"
+                row = ttk.Frame(box_df)
+                row.pack(fill="x", pady=(1, 1))
+                ttk.Label(row, text=pname, width=6).pack(side="left", padx=(12, 0))
+                v_sz = tk.StringVar(value=str(
+                    self.settings.get(f"duty_{kp}_size")
+                    or self.settings.get(f"duty_{key}_size") or base_sz))
+
+                def on_size(k=kp, v=v_sz):
+                    try:
+                        n = max(7, min(24, int(v.get())))
+                    except ValueError:
+                        return
+                    self.set_duty_font(k, "size", n)
+                sp = ttk.Spinbox(row, from_=7, to=24, width=4, textvariable=v_sz,
+                                 command=on_size)
+                sp.pack(side="left", padx=(4, 8))
+                sp.bind("<Return>", lambda e, f=on_size: f())
+                sp.bind("<FocusOut>", lambda e, f=on_size: f())
+                v_b = tk.BooleanVar(value=bool(self.settings.get(
+                    f"duty_{kp}_bold", self.settings.get(f"duty_{key}_bold", False))))
+                ttk.Checkbutton(row, text="굵게", style="V.TCheckbutton", variable=v_b,
+                                command=lambda k=kp, v=v_b: self.set_duty_font(k, "bold", v.get())
+                                ).pack(side="left", padx=(0, 8))
+                sw = tk.Label(row, width=4, relief="solid", bd=1)
+                sw.pack(side="left", padx=4)
+                self.duty_swatches[kp] = sw
+                ttk.Button(row, text="색상", width=5,
+                           command=lambda k=kp: self.pick_duty_color(k)).pack(side="left")
+                ttk.Button(row, text="기본", width=5,
+                           command=lambda k=kp: self.set_duty_font(k, "color", "")).pack(
+                    side="left", padx=(4, 0))
+        self.refresh_duty_swatches()
+
         tab_info = ttk.Frame(nb, padding=12)
         nb.add(tab_info, text="정보")
         for text in (f"DB 파일:\n{DB_PATH}", f"설정 파일:\n{SETTINGS_PATH}",
@@ -2080,7 +2197,6 @@ class App(tk.Tk):
             STATUS_PATH, DEFAULT_STATUS,
             "# 인원별 상태 목록 - 한 줄에 하나씩 입력 ('출근'은 일정과 관계없이 근무자 처리, "
             "'오전'이 들어간 항목은 오후 출근, '오후'가 들어간 항목은 오후 조퇴로 계산)")
-        items += [x for x in ("오전반차", "오후반차") if x not in items]
         return ["(자동)"] + items
 
     def duty_overrides(self):
@@ -2100,20 +2216,42 @@ class App(tk.Tk):
         roster = load_roster()
         today, ov = self.duty_overrides()
         leave = {}
-        pm_in, pm_out = {}, {}
+        pm_in, pm_out, pm_man = {}, {}, set()
+        pm_t = {}
+        rules = dict(load_reason_rules())
         for r in events_on(today):
             reason = (r["reason"] or "").strip()
             if not reason:
                 continue
-            part = self.day_part(r)
+            rule = rules.get(reason)
+            if rule == "x":                 # 휴가 아님(휴일근무, 야간근무 등)
+                continue
+            if rule is None:                # 시간 미지정(조퇴 등): 등록한 일정의 시간 사용
+                has_t = r["alert"] or r["event_dt"][11:16] != "00:00"
+                if has_t:
+                    rule = (r["event_dt"][11:16], r["end_time"] or WORK_END)
+                else:
+                    rule = (WORK_START, WORK_END) if reason != "조퇴" else ("12:00", WORK_END)
+            s_t, e_t = rule
+            if s_t <= WORK_START and e_t >= WORK_END:
+                kind, label = "full", reason
+            elif s_t <= WORK_START:
+                kind, label = "am", f"{reason} ~{e_t}"
+            elif e_t >= WORK_END:
+                kind, label = "pm", f"{s_t} {reason}"
+            elif e_t <= "13:00":
+                kind, label = "am", f"{reason} ~{e_t}"
+            else:
+                kind, label = "pm", f"{s_t}~{e_t} {reason}"
             for name in roster:
                 if name in (r["title"] or ""):
-                    if part == "pm":        # 오후 시간대 사유: 오전엔 근무, 오후에 조퇴
-                        pm_out[name] = reason
+                    if kind == "pm":        # 오전 근무, 오후 부재/조퇴
+                        pm_out[name] = label
+                        pm_t[name] = s_t
                     else:
                         leave.setdefault(name, []).append(reason)
-                        if part == "am":    # 오전 시간대 사유: 오후에 출근
-                            pm_in[name] = reason
+                        if kind == "am":    # 오전 부재, 오후 출근
+                            pm_in[name] = label
         leave = {n: "/".join(v) for n, v in leave.items()}
         other = {}
         for name, st in ov.items():
@@ -2126,6 +2264,7 @@ class App(tk.Tk):
             elif st and st != "(자동)":
                 if "오후" in st:            # 오후반차 등: 오전 근무, 오후 조퇴
                     pm_out[name] = st
+                    pm_man.add(name)
                     continue
                 leave.pop(name, None)
                 other[name] = st
@@ -2135,6 +2274,8 @@ class App(tk.Tk):
         pm_work = [n for n in roster if n in pm_in or (
             n not in leave and n not in other and n not in pm_out)]
         self._pm = (pm_in, pm_out, pm_work)
+        self._pm_man = pm_man
+        self._pm_t = {n: t for n, t in pm_t.items() if n in pm_out and n not in leave}
         return today, roster, work, leave, other
 
     @staticmethod
@@ -2150,28 +2291,164 @@ class App(tk.Tk):
             return "am"
         return None
 
+    def duty_switch_time(self):
+        try:
+            return normalize_time(self.settings.get("duty_switch", "12:00")) or "12:00"
+        except ValueError:
+            return "12:00"
+
     def update_duty(self):
-        """휴가자: 일정의 사유+제목 이름 또는 수동 설정. 근무자: 재적 인원에서 휴가자를 뺀 나머지"""
+        """변경 시간 전: 오전 근무자 / 이후: 오후 근무자 명단 표시"""
         try:
             today, roster, work, leave, other = self.duty_state()
-            self.duty_box.configure(
-                text=(f"금일 근무자 현황 ({today})  재적 {len(roster)}명 · 근무 {len(work)}명"
-                      f" · 휴가 {len(leave)}명 · 기타 {len(other)}명"))
-            self.lbl_work.configure(
-                text=f"근무 {len(work)}명: " + (", ".join(work) if work else "없음"))
             pm_in, pm_out, pm_work = self._pm
-            fmt = lambda d, roster=roster: ", ".join(
-                f"{n}({d[n]})" for n in roster if n in d) or "없음"
-            self.lbl_pm.configure(
-                text=(f"오후 출근(오전 부재) {len(pm_in)}명: {fmt(pm_in)}\n"
-                      f"오후 조퇴(오후 부재) {len(pm_out)}명: {fmt(pm_out)}\n"
-                      f"오후 근무 {len(pm_work)}명"))
+            pm_man = self._pm_man
+            sw = self.duty_switch_time()
+            now_hm = dt.datetime.now().strftime("%H:%M")
+            # 오후 부재(조퇴) 예정자 중 아직 퇴근 시간 전인 사람은 근무자로 포함하고 시간 표시
+            extra = {n for n, t in self._pm_t.items()
+                     if n not in pm_man and n not in other and now_hm < t}
+            aft = [n for n in roster if n in pm_work or n in extra]
+            tag = lambda n: f"{n}({pm_out[n]})" if n in extra else n
+            afternoon = dt.datetime.now().strftime("%H:%M") >= sw
+            def order(lst):     # 시간이 달린 인원(조퇴 등)은 맨 뒤, 시간 순
+                plain = [n for n in lst if n not in extra]
+                timed = sorted((n for n in lst if n in extra), key=lambda n: self._pm_t[n])
+                return plain + timed
+            if afternoon:
+                cur, names = "오후", aft
+                absent = [n for n in roster if n not in aft]
+                n_leave = len([n for n in absent if n in leave or (n in pm_out and n not in pm_man)])
+                n_other = len([n for n in absent if n in other or n in pm_man])
+            else:
+                cur, names = "오전", work
+                n_leave, n_other = len(leave), len(other)
+            self.duty_box.configure(
+                text=(f"금일 근무자 현황 ({today})  재적 {len(roster)}명"
+                      f" · 휴가 {n_leave}명 · 기타 {n_other}명"))
+            self._set_wrapped(self.lbl_work, f"{cur} 근무 {len(names)}명:",
+                              [tag(n) for n in order(names)])
+            self._set_wrapped(self.lbl_pm_in, f"오후 출근(오전 부재) {len(pm_in)}명:",
+                              [f"{n}({pm_in[n]})" for n in roster if n in pm_in])
+            self._set_wrapped(self.lbl_pm_out, f"오후 조퇴(오후 부재) {len(pm_out)}명:",
+                              [f"{n}({pm_out[n]})" for n in sorted(
+                                  (x for x in roster if x in pm_out),
+                                  key=lambda x: self._pm_t.get(x, "99:99"))])
             _, ov = self.duty_overrides()
             man = [f"{n}({ov[n]})" for n in roster if ov.get(n) and ov[n] != "(자동)"]
-            self.lbl_manual.configure(
-                text="설정 인원: " + (", ".join(man) if man else "없음"))
+            self._set_wrapped(self.lbl_manual, "설정 인원:", man)
         except (tk.TclError, AttributeError):
             pass
+
+    DUTY_FONT_ITEMS = (("work", "근무 N명 (오전/오후 근무)"), ("pin", "오후 출근(오전 부재)"),
+                       ("pout", "오후 조퇴(오후 부재)"), ("man", "설정 인원"))
+    DUTY_PARTS = (("head", "머릿말"), ("body", "이름"))
+
+    def _make_duty_text(self, parent):
+        """머릿말과 이름의 글꼴을 따로 지정하기 위한 읽기 전용 Text (직접 줄바꿈 계산)"""
+        t = tk.Text(parent, width=1, height=1, wrap="none", bd=0, highlightthickness=0,
+                    padx=0, pady=0, cursor="arrow", takefocus=0, state="disabled")
+        t.bind("<Configure>", self._on_duty_resize)
+        return t
+
+    def _on_duty_resize(self, e):
+        last = getattr(self, "_duty_last_w", {})
+        if last.get(e.widget) != e.width:
+            last[e.widget] = e.width
+            self._duty_last_w = last
+            self._render_wrapped(e.widget)
+
+    def apply_duty_fonts(self):
+        """근무자 현황 4개 항목의 머릿말/이름 글꼴 크기·굵기·색상 적용"""
+        try:
+            base = tkfont.nametofont("TkDefaultFont")
+            try:
+                bg = ttk.Style(self).lookup("TLabelframe", "background") or T["bg"]
+            except tk.TclError:
+                bg = T["bg"]
+            self._duty_fonts = getattr(self, "_duty_fonts", {})
+            for key, _ in self.DUTY_FONT_ITEMS:
+                w = self.duty_labels[key]
+                w.configure(bg=bg, fg=T["fg"])
+                for part, _n in self.DUTY_PARTS:
+                    kp = f"{key}_{part}"
+                    size = int(self.settings.get(f"duty_{kp}_size")
+                               or self.settings.get(f"duty_{key}_size")
+                               or abs(int(base.cget("size"))))
+                    bold = bool(self.settings.get(f"duty_{kp}_bold",
+                                                  self.settings.get(f"duty_{key}_bold", False)))
+                    f = tkfont.Font(family=base.cget("family"), size=size,
+                                    weight="bold" if bold else "normal")
+                    self._duty_fonts[(key, part)] = f
+                    color = (self.settings.get(f"duty_{kp}_color")
+                             or self.settings.get(f"duty_{key}_color") or T["fg"])
+                    w.tag_configure(part, font=f, foreground=color)
+                big = max((self._duty_fonts[(key, p)] for p, _n in self.DUTY_PARTS),
+                          key=lambda f: f.metrics("linespace"))
+                w.configure(font=big, spacing1=1, spacing3=2)
+                self._render_wrapped(w)
+        except (tk.TclError, ValueError, AttributeError):
+            pass
+
+    def set_duty_font(self, kp, field, value):
+        self.settings[f"duty_{kp}_{field}"] = value
+        save_settings(self.settings)
+        self.apply_duty_fonts()
+        self.refresh_duty_swatches()
+
+    def refresh_duty_swatches(self):
+        for kp, sw in getattr(self, "duty_swatches", {}).items():
+            try:
+                sw.configure(bg=self.settings.get(f"duty_{kp}_color")
+                             or self.settings.get(f"duty_{kp.rsplit('_', 1)[0]}_color") or T["fg"])
+            except tk.TclError:
+                pass
+
+    def pick_duty_color(self, kp):
+        cur = self.settings.get(f"duty_{kp}_color") or T["fg"]
+        _, hex_value = colorchooser.askcolor(initialcolor=cur, parent=self.settings_win,
+                                             title="색상 선택")
+        if hex_value:
+            self.set_duty_font(kp, "color", hex_value)
+
+    def _set_wrapped(self, widget, prefix, items):
+        """머릿말(head)과 이름(body)을 한 줄로 이어 쓰되, 항목 단위로만 줄바꿈"""
+        self._wrap_specs[widget] = (prefix, items)
+        self._render_wrapped(widget)
+
+    def _render_wrapped(self, widget):
+        spec = self._wrap_specs.get(widget)
+        if not spec:
+            return
+        key = next((k for k, v in self.duty_labels.items() if v is widget), None)
+        fonts = getattr(self, "_duty_fonts", {})
+        hf, bf = fonts.get((key, "head")), fonts.get((key, "body"))
+        if hf is None or bf is None:
+            return
+        prefix, items = spec
+        ww = widget.winfo_width()
+        width = ww - 8 if ww > 40 else 300
+        lines = [[(prefix + " ", "head")]]
+        cur = hf.measure(prefix + " ")
+        if not items:
+            lines[0].append(("없음", "body"))
+        sp = bf.measure(" ")
+        for i, it in enumerate(items):
+            piece = it + ("," if i < len(items) - 1 else "")
+            pw = bf.measure(piece)
+            if cur > 0 and cur + pw > width and len(lines[-1]) > 1:
+                lines.append([])
+                cur = 0
+            lines[-1].append((piece + " ", "body"))
+            cur += pw + sp
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        for n, segs in enumerate(lines):
+            if n:
+                widget.insert("end", "\n")
+            for m, (text, tag) in enumerate(segs):
+                widget.insert("end", text.rstrip() if m == len(segs) - 1 else text, tag)
+        widget.configure(state="disabled", height=len(lines))
 
     def open_duty_settings(self):
         """인원별 오늘 상태 설정(병가, 장례, 결혼, 육아휴가 등 범례에 없는 상황)"""
