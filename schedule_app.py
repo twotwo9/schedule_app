@@ -1591,7 +1591,8 @@ class App(tk.Tk):
     def apply_titlebar(self):
         bg = self.settings.get("titlebar_bg")
         fg = self.settings.get("titlebar_fg")
-        for w in (self, self.settings_win, getattr(self, "quick_win", None)):
+        for w in (self, self.settings_win, getattr(self, "quick_win", None),
+                  getattr(self, "duty_win", None)):
             try:
                 if w is not None and w.winfo_exists():
                     set_titlebar_color(w, bg, fg)
@@ -2181,6 +2182,7 @@ class App(tk.Tk):
         today, roster, work, leave, other = self.duty_state()
         _, ov = self.duty_overrides()
         win = self.duty_win = tk.Toplevel(self)
+        win.withdraw()
         win.title(f"인원별 상태 설정 ({today})")
         win.configure(bg=T["bg"])
         win.transient(self)
@@ -2219,8 +2221,17 @@ class App(tk.Tk):
         ttk.Button(bar, text="저장", command=save).pack(side="left", padx=4)
         ttk.Button(bar, text="닫기", command=win.destroy).pack(side="left", padx=4)
         win.update_idletasks()
-        win.geometry(f"+{self.winfo_x() + 60}+{self.winfo_y() + 60}")
-        self.apply_titlebar()
+        self.update_idletasks()
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        x = self.winfo_x() + (self.winfo_width() - w) // 2
+        y = self.winfo_y() + (self.winfo_height() - h) // 2
+        x = max(0, min(x, self.winfo_screenwidth() - w))
+        y = max(0, min(y, self.winfo_screenheight() - h))
+        win.geometry(f"{w}x{h}+{x}+{y}")
+        win.update_idletasks()
+        self.apply_titlebar()       # 화면에 보이기 전에 제목 표시줄 색 적용
+        win.deiconify()
+        win.after(30, self.apply_titlebar)
 
     def _duty_loop(self):
         self.update_duty()
