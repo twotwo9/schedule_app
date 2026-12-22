@@ -23,7 +23,7 @@
     "x": 596,
     "y": 4,
     "w": 1312,
-    "h": 798
+    "h": 885
   },
   "frozen": true,
   "pos_btn_lock": false,
@@ -56,5 +56,6 @@
   "duty_man_head_bold": true,
   "duty_work_body_color": "#c0c0c0",
   "duty_pout_body_color": "#c0c0c0",
-  "duty_man_body_color": "#c0c0c0"
+  "duty_man_body_color": "#c0c0c0",
+  "duty_man_multi_color": "#9f9fff"
 }

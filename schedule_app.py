@@ -175,6 +175,10 @@ def normalize_time(text):
     return f"{hh:02d}:{mm:02d}"
 
 
+def base_size(base):
+    return abs(int(base.cget("size")))
+
+
 def check_end(event_dt, end, has_time):
     """종료 시간 검증(시작 시간 이후). 비어 있으면 빈 문자열, 정상이면 HH:MM"""
     end = normalize_time(end)
@@ -508,23 +512,46 @@ def init_db():
             c.execute("ALTER TABLE events ADD COLUMN end_time TEXT DEFAULT ''")
         if "reason" not in cols:
             c.execute("ALTER TABLE events ADD COLUMN reason TEXT DEFAULT ''")
+        if "end_date" not in cols:
+            c.execute("ALTER TABLE events ADD COLUMN end_date TEXT DEFAULT ''")
 
 
-def add_event(title, event_dt, memo, has_time, reason="", end_time=""):
+def parse_end_date(start_date, text):
+    """종료일 입력(2026-12-29 / 12-29 / 12/29 / 1229) → 'YYYY-MM-DD'. 비어 있거나 시작일과 같으면 ''"""
+    text = (text or "").strip()
+    if not text:
+        return ""
+    start = dt.datetime.strptime(start_date, "%Y-%m-%d").date()
+    t = text.replace("/", "-").replace(".", "-")
+    if t.isdigit() and len(t) == 4:
+        t = f"{t[:2]}-{t[2:]}"
+    if t.isdigit() and len(t) == 8:
+        t = f"{t[:4]}-{t[4:6]}-{t[6:]}"
+    if t.count("-") == 1:
+        t = f"{start.year}-{t}"
+    end = dt.datetime.strptime(t, "%Y-%m-%d").date()
+    if end < start:
+        raise ValueError
+    return "" if end == start else end.strftime("%Y-%m-%d")
+
+
+def add_event(title, event_dt, memo, has_time, reason="", end_time="", end_date=""):
     with db() as c:
         cur = c.execute(
-            "INSERT INTO events (title, event_dt, remind_min, memo, alert, reason, end_time) "
-            "VALUES (?,?,0,?,?,?,?)",
-            (title, event_dt.strftime(FMT), memo, int(has_time), reason, end_time))
+            "INSERT INTO events (title, event_dt, remind_min, memo, alert, reason, end_time, "
+            "end_date) VALUES (?,?,0,?,?,?,?,?)",
+            (title, event_dt.strftime(FMT), memo, int(has_time), reason, end_time, end_date))
         return cur.lastrowid
 
 
-def update_event(event_id, title, event_dt, memo, has_time, reason="", end_time=""):
+def update_event(event_id, title, event_dt, memo, has_time, reason="", end_time="",
+                 end_date=""):
     with db() as c:
         c.execute(
             "UPDATE events SET title=?, event_dt=?, memo=?, alert=?, reason=?, "
-            "end_time=? WHERE id=?",
-            (title, event_dt.strftime(FMT), memo, int(has_time), reason, end_time, event_id))
+            "end_time=?, end_date=? WHERE id=?",
+            (title, event_dt.strftime(FMT), memo, int(has_time), reason, end_time, end_date,
+             event_id))
 
 
 def delete_event(event_id):
@@ -537,6 +564,15 @@ def events_on(date_str):
         return c.execute(
             "SELECT * FROM events WHERE event_dt LIKE ? ORDER BY event_dt",
             (date_str + "%",)).fetchall()
+
+
+def events_covering(date_str):
+    """해당 날짜의 일정 + 그 날짜를 기간(시작일~종료일)에 포함하는 여러 날 일정"""
+    with db() as c:
+        return c.execute(
+            "SELECT * FROM events WHERE substr(event_dt,1,10)=? OR "
+            "(end_date<>'' AND substr(event_dt,1,10)<=? AND end_date>=?) ORDER BY event_dt",
+            (date_str, date_str, date_str)).fetchall()
 
 
 def all_events():
@@ -1156,6 +1192,7 @@ class App(tk.Tk):
         self.var_time = tk.StringVar()
         self.var_memo = tk.StringVar()
         self.var_end = tk.StringVar()
+        self.var_enddate = tk.StringVar()
         self.var_reason = tk.StringVar()
         form.columnconfigure(1, weight=1)
         ttk.Label(form, text="제목").grid(row=0, column=0, sticky="w", padx=4, pady=2)
@@ -1178,6 +1215,19 @@ class App(tk.Tk):
         for idx in (0, 1, 2):
             for key in ("<Return>", "<KP_Enter>"):
                 self.entries[idx].bind(key, lambda e, i=idx: self.on_field_enter(i))
+        fr_t = self.ent_time.master
+        ttk.Label(fr_t, text="종료일").pack(side="left", padx=(16, 4))
+        self.ent_enddate = ttk.Entry(fr_t, textvariable=self.var_enddate, width=8)
+        self.ent_enddate.pack(side="left")
+        self.lbl_ed_hint = tk.Label(self.ent_enddate, text="12/29", fg="#a0a0a0", bd=0,
+                                    cursor="xterm")
+        self.lbl_ed_hint.place(x=4, rely=0.5, anchor="w")
+        self.lbl_ed_hint.bind("<Button-1>", lambda e: self.ent_enddate.focus_set())
+        self.ent_enddate.bind("<FocusIn>", lambda e: self._update_ed_hint())
+        self.ent_enddate.bind("<FocusOut>", lambda e: self._update_ed_hint())
+        self.var_enddate.trace_add("write", lambda *a: self._update_ed_hint())
+        self.bind_all("<Button-1>", self._release_enddate_focus, add="+")
+        self._update_ed_hint()
         btns = ttk.Frame(form)
         btns.grid(row=3, column=0, columnspan=4, pady=6)
         self.btn_add = ttk.Button(btns, text="등록", command=self.on_add)
@@ -2091,7 +2141,7 @@ class App(tk.Tk):
         date_str = self.cal.get_date()
         self.form.configure(text=f"일정 추가 (양력 {date_str} / {lunar_text(date_str)})")
         self.tree.delete(*self.tree.get_children())
-        for n, r in enumerate(events_on(self.cal.get_date()), 1):
+        for n, r in enumerate(events_covering(self.cal.get_date()), 1):
             self.tree.insert("", "end", iid=str(r["id"]), values=(
                 n, self.time_label(r), r["title"], r["reason"] or "", r["memo"] or ""))
         self.after_idle(self.update_tree_lines)
@@ -2218,8 +2268,9 @@ class App(tk.Tk):
         leave = {}
         pm_in, pm_out, pm_man = {}, {}, set()
         pm_t = {}
+        multi = {}
         rules = dict(load_reason_rules())
-        for r in events_on(today):
+        for r in events_covering(today):
             reason = (r["reason"] or "").strip()
             if not reason:
                 continue
@@ -2245,6 +2296,11 @@ class App(tk.Tk):
                 kind, label = "pm", f"{s_t}~{e_t} {reason}"
             for name in roster:
                 if name in (r["title"] or ""):
+                    if r["end_date"]:       # 여러 날 휴가: 설정 인원 줄에 표시
+                        per = (r["event_dt"][5:10] + "~" + r["end_date"][5:10]).replace("-", "/")
+                        multi.setdefault(name, [])
+                        if per not in multi[name]:
+                            multi[name].append(per)
                     if kind == "pm":        # 오전 근무, 오후 부재/조퇴
                         pm_out[name] = label
                         pm_t[name] = s_t
@@ -2275,6 +2331,7 @@ class App(tk.Tk):
             n not in leave and n not in other and n not in pm_out)]
         self._pm = (pm_in, pm_out, pm_work)
         self._pm_man = pm_man
+        self._multi = {n: "/".join(v) for n, v in multi.items()}
         self._pm_t = {n: t for n, t in pm_t.items() if n in pm_out and n not in leave}
         return today, roster, work, leave, other
 
@@ -2335,7 +2392,10 @@ class App(tk.Tk):
                                   (x for x in roster if x in pm_out),
                                   key=lambda x: self._pm_t.get(x, "99:99"))])
             _, ov = self.duty_overrides()
+            multi = getattr(self, "_multi", {})
             man = [f"{n}({ov[n]})" for n in roster if ov.get(n) and ov[n] != "(자동)"]
+            man += [(f"{n}({multi[n]})", "multi") for n in roster if n in multi
+                    and not (ov.get(n) and ov[n] != "(자동)")]     # 여러 날 휴가자는 항상 맨 뒤
             self._set_wrapped(self.lbl_manual, "설정 인원:", man)
         except (tk.TclError, AttributeError):
             pass
@@ -2383,7 +2443,18 @@ class App(tk.Tk):
                     color = (self.settings.get(f"duty_{kp}_color")
                              or self.settings.get(f"duty_{key}_color") or T["fg"])
                     w.tag_configure(part, font=f, foreground=color)
-                big = max((self._duty_fonts[(key, p)] for p, _n in self.DUTY_PARTS),
+                if key == "man":        # 기간 휴가자(예: 홍길동(연차휴가)) 전용 글꼴
+                    bsz = int(self.settings.get("duty_man_body_size") or base_size(base))
+                    sz = int(self.settings.get("duty_man_multi_size") or bsz)
+                    bd = bool(self.settings.get("duty_man_multi_bold",
+                                                self.settings.get("duty_man_body_bold", False)))
+                    fm = tkfont.Font(family=base.cget("family"), size=sz,
+                                     weight="bold" if bd else "normal")
+                    self._duty_fonts[("man", "multi")] = fm
+                    cm = (self.settings.get("duty_man_multi_color")
+                          or self.settings.get("duty_man_body_color") or T["fg"])
+                    w.tag_configure("multi", font=fm, foreground=cm)
+                big = max((f for (k, _p), f in self._duty_fonts.items() if k == key),
                           key=lambda f: f.metrics("linespace"))
                 w.configure(font=big, spacing1=1, spacing3=2)
                 self._render_wrapped(w)
@@ -2397,6 +2468,12 @@ class App(tk.Tk):
         self.refresh_duty_swatches()
 
     def refresh_duty_swatches(self):
+        try:
+            self.duty_multi_sw.configure(
+                bg=self.settings.get("duty_man_multi_color")
+                or self.settings.get("duty_man_body_color") or T["fg"])
+        except (tk.TclError, AttributeError):
+            pass
         for kp, sw in getattr(self, "duty_swatches", {}).items():
             try:
                 sw.configure(bg=self.settings.get(f"duty_{kp}_color")
@@ -2405,9 +2482,11 @@ class App(tk.Tk):
                 pass
 
     def pick_duty_color(self, kp):
-        cur = self.settings.get(f"duty_{kp}_color") or T["fg"]
-        _, hex_value = colorchooser.askcolor(initialcolor=cur, parent=self.settings_win,
-                                             title="색상 선택")
+        cur = (self.settings.get(f"duty_{kp}_color")
+               or (self.settings.get("duty_man_body_color") if kp == "man_multi" else None)
+               or T["fg"])
+        par = self.duty_win if kp == "man_multi" else self.settings_win
+        _, hex_value = colorchooser.askcolor(initialcolor=cur, parent=par, title="색상 선택")
         if hex_value:
             self.set_duty_font(kp, "color", hex_value)
 
@@ -2434,13 +2513,15 @@ class App(tk.Tk):
             lines[0].append(("없음", "body"))
         sp = bf.measure(" ")
         for i, it in enumerate(items):
+            it, tg = it if isinstance(it, tuple) else (it, "body")
+            fnt = fonts.get((key, tg)) or bf
             piece = it + ("," if i < len(items) - 1 else "")
-            pw = bf.measure(piece)
+            pw = fnt.measure(piece)
             if cur > 0 and cur + pw > width and len(lines[-1]) > 1:
                 lines.append([])
                 cur = 0
-            lines[-1].append((piece + " ", "body"))
-            cur += pw + sp
+            lines[-1].append((piece + " ", tg))
+            cur += pw + fnt.measure(" ")
         widget.configure(state="normal")
         widget.delete("1.0", "end")
         for n, segs in enumerate(lines):
@@ -2493,8 +2574,38 @@ class App(tk.Tk):
             self.update_duty()
             win.destroy()
 
+        fm = ttk.LabelFrame(win, text="기간 휴가자 표시 글꼴 (설정 인원 줄의 예: 홍길동(연차휴가))")
+        fm.grid(row=half + 2, column=0, columnspan=2, sticky="ew", padx=10, pady=(10, 0))
+        ttk.Label(fm, text="크기").pack(side="left", padx=(8, 0), pady=6)
+        base_sz = abs(int(tkfont.nametofont("TkDefaultFont").cget("size")))
+        v_sz = tk.StringVar(value=str(self.settings.get("duty_man_multi_size")
+                                      or self.settings.get("duty_man_body_size") or base_sz))
+
+        def on_msize(v=v_sz):
+            try:
+                n = max(7, min(24, int(v.get())))
+            except ValueError:
+                return
+            self.set_duty_font("man_multi", "size", n)
+        sp = ttk.Spinbox(fm, from_=7, to=24, width=4, textvariable=v_sz, command=on_msize)
+        sp.pack(side="left", padx=(4, 10))
+        sp.bind("<Return>", lambda e: on_msize())
+        sp.bind("<FocusOut>", lambda e: on_msize())
+        v_b = tk.BooleanVar(value=bool(self.settings.get(
+            "duty_man_multi_bold", self.settings.get("duty_man_body_bold", False))))
+        ttk.Checkbutton(fm, text="굵게", style="V.TCheckbutton", variable=v_b,
+                        command=lambda: self.set_duty_font("man_multi", "bold", v_b.get())
+                        ).pack(side="left", padx=(0, 10))
+        self.duty_multi_sw = tk.Label(fm, width=4, relief="solid", bd=1)
+        self.duty_multi_sw.pack(side="left", padx=4)
+        ttk.Button(fm, text="색상", width=5,
+                   command=lambda: self.pick_duty_color("man_multi")).pack(side="left")
+        ttk.Button(fm, text="기본", width=5,
+                   command=lambda: self.set_duty_font("man_multi", "color", "")).pack(
+            side="left", padx=(4, 8))
+        self.refresh_duty_swatches()
         bar = ttk.Frame(win)
-        bar.grid(row=half + 2, column=0, columnspan=2, pady=10)
+        bar.grid(row=half + 3, column=0, columnspan=2, pady=10)
         ttk.Button(bar, text="저장", command=save).pack(side="left", padx=4)
         ttk.Button(bar, text="닫기", command=win.destroy).pack(side="left", padx=4)
         win.update_idletasks()
@@ -2516,6 +2627,8 @@ class App(tk.Tk):
 
     @staticmethod
     def time_label(r):
+        if r["end_date"]:
+            return (r["event_dt"][5:10] + "~" + r["end_date"][5:10]).replace("-", "/")
         return time_text(r["event_dt"], r["alert"], r["end_time"])
 
     def toggle_panel(self):
@@ -2603,6 +2716,30 @@ class App(tk.Tk):
         self.settings["month_move"] = self.var_month_move.get()
         save_settings(self.settings)
 
+    def _update_ed_hint(self):
+        """종료일이 비어 있고 커서가 없을 때만 흐릿한 12/29 안내 표시"""
+        try:
+            show = not self.var_enddate.get() and self.focus_get() is not self.ent_enddate
+            if show:
+                bg = ttk.Style(self).lookup("TEntry", "fieldbackground") or "white"
+                self.lbl_ed_hint.configure(bg=bg)
+                self.lbl_ed_hint.place(x=4, rely=0.5, anchor="w")
+            else:
+                self.lbl_ed_hint.place_forget()
+        except (tk.TclError, KeyError):
+            pass
+
+    def _release_enddate_focus(self, event):
+        """종료일 밖(빈 공간 포함)을 클릭하면 종료일의 커서 해제"""
+        try:
+            if event.widget in (self.ent_enddate, self.lbl_ed_hint):
+                return
+            if self.focus_get() is self.ent_enddate:
+                self.focus_set()
+            self.after_idle(self._update_ed_hint)
+        except (tk.TclError, KeyError):
+            pass
+
     def on_add(self):
         title = self.var_title.get().strip()
         if not title:
@@ -2612,12 +2749,25 @@ class App(tk.Tk):
             self.var_time.set(start)
         except ValueError:
             start = "?"
+        try:
+            base_date = (getattr(self, "editing_start", None)
+                         if self.editing_id is not None else None) or self.cal.get_date()
+            end_date = parse_end_date(base_date, self.var_enddate.get())
+        except ValueError:
+            return messagebox.showwarning(
+                "입력 오류", "종료일은 시작 날짜와 같거나 이후의 날짜로 입력하세요. (예: 12/29)")
+        if end_date:
+            if not self.var_reason.get().strip():
+                return messagebox.showwarning("입력 오류", "여러 날 일정은 사유를 입력하세요.")
+            start = ""
+            self.var_time.set("")
+            self.var_end.set("")
         has_time = bool(start)
         if not has_time and not self.var_reason.get().strip():
             return messagebox.showwarning("입력 오류", "사유가 없으면 시간을 입력하세요.")
         try:
             event_dt = dt.datetime.strptime(
-                f"{self.cal.get_date()} {start or '00:00'}", FMT)
+                f"{base_date} {start or '00:00'}", FMT)
             end_time = check_end(event_dt, self.var_end.get(), has_time)
         except ValueError:
             return messagebox.showwarning(
@@ -2627,10 +2777,12 @@ class App(tk.Tk):
         memo = self.var_memo.get().strip()
         reason = self.var_reason.get().strip()
         if self.editing_id is not None:
-            update_event(self.editing_id, title, event_dt, memo, has_time, reason, end_time)
+            update_event(self.editing_id, title, event_dt, memo, has_time, reason, end_time,
+                         end_date)
             self.end_edit()
         else:
-            add_event(title, event_dt, memo, has_time, reason, end_time)
+            add_event(title, event_dt, memo, has_time, reason, end_time, end_date)
+        self.var_enddate.set("")
         self.var_title.set("")
         self.var_memo.set("")
         self.var_reason.set("")
@@ -2871,12 +3023,14 @@ class App(tk.Tk):
         if not ev:
             return
         self.editing_id = eid
+        self.editing_start = ev["event_dt"][:10]      # 기간 일정은 중간 날짜에서 수정해도 시작일 유지
         self.var_title.set(ev["title"])
         self.var_memo.set(ev["memo"] or "")
         self.var_reason.set(ev["reason"] or "")
         has_time = bool(ev["alert"]) or ev["event_dt"][11:] != "00:00"
         self.var_time.set(ev["event_dt"][11:] if has_time else "")
         self.var_end.set(ev["end_time"] or "")
+        self.var_enddate.set((ev["end_date"] or "")[5:].replace("-", "/"))
         self.btn_add.configure(text="수정 저장")
         self.btn_cancel.pack(side="left", padx=2)
         self.focus_title_end()
@@ -2903,11 +3057,13 @@ class App(tk.Tk):
 
     def end_edit(self):
         self.editing_id = None
+        self.editing_start = None
         self.var_title.set("")
         self.var_memo.set("")
         self.var_reason.set("")
         self.var_time.set("")
         self.var_end.set("")
+        self.var_enddate.set("")
         self.btn_add.configure(text="등록")
         self.btn_cancel.pack_forget()
 
