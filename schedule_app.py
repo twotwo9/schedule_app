@@ -1224,7 +1224,8 @@ class App(tk.Tk):
         self.ent_enddate = ttk.Entry(fr_t, textvariable=self.var_enddate, width=8)
         self.ent_enddate.pack(side="left")
         self.lbl_ed_hint = tk.Label(self.ent_enddate, text="12/29", fg="#a0a0a0", bd=0,
-                                    cursor="xterm")
+                                    highlightthickness=0, padx=0, pady=0, cursor="xterm",
+                                    bg=T.get("field", "white"))
         self.lbl_ed_hint.place(x=4, rely=0.5, anchor="w")
         self.lbl_ed_hint.bind("<Button-1>", lambda e: self.ent_enddate.focus_set())
         self.ent_enddate.bind("<FocusIn>", lambda e: self._update_ed_hint())
@@ -1441,6 +1442,7 @@ class App(tk.Tk):
         self.apply_detail_style()
         self.apply_box_titles()
         self.apply_duty_fonts()
+        self.after_idle(self._update_ed_hint)
         if self.settings_win is not None and self.settings_win.winfo_exists():
             self.settings_win.configure(bg=T["bg"])
             self.refresh_swatches()
@@ -2411,9 +2413,9 @@ class App(tk.Tk):
                       f" · 휴가 {n_leave}명 · 기타 {n_other}명"))
             self._set_wrapped(self.lbl_work, f"{cur} 근무 {len(names)}명:",
                               [tag(n) for n in order(names)])
-            self._set_wrapped(self.lbl_pm_in, f"오후 출근(오전 부재) {len(pm_in)}명:",
+            self._set_wrapped(self.lbl_pm_in, f"오전 부재 {len(pm_in)}명:",
                               [f"{n}({pm_in[n]})" for n in roster if n in pm_in])
-            self._set_wrapped(self.lbl_pm_out, f"오후 조퇴(오후 부재) {len(pm_out)}명:",
+            self._set_wrapped(self.lbl_pm_out, f"오후 부재 {len(pm_out)}명:",
                               [f"{n}({pm_out[n]})" for n in sorted(
                                   (x for x in roster if x in pm_out),
                                   key=lambda x: self._pm_t.get(x, "99:99"))])
@@ -2422,12 +2424,12 @@ class App(tk.Tk):
             man = [f"{n}({ov[n]})" for n in roster if ov.get(n) and ov[n] != "(자동)"]
             man += [(f"{n}({multi[n]})", "multi") for n in roster if n in multi
                     and not (ov.get(n) and ov[n] != "(자동)")]     # 여러 날 휴가자는 항상 맨 뒤
-            self._set_wrapped(self.lbl_manual, "설정 인원:", man)
+            self._set_wrapped(self.lbl_manual, "기타 인원:", man)
         except (tk.TclError, AttributeError):
             pass
 
-    DUTY_FONT_ITEMS = (("work", "근무 N명 (오전/오후 근무)"), ("pin", "오후 출근(오전 부재)"),
-                       ("pout", "오후 조퇴(오후 부재)"), ("man", "설정 인원"))
+    DUTY_FONT_ITEMS = (("work", "근무 N명 (오전/오후 근무)"), ("pin", "오전 부재"),
+                       ("pout", "오후 부재"), ("man", "기타 인원"))
     DUTY_PARTS = (("head", "머릿말"), ("body", "이름"))
 
     def _make_duty_text(self, parent):
@@ -2600,7 +2602,7 @@ class App(tk.Tk):
             self.update_duty()
             win.destroy()
 
-        fm = ttk.LabelFrame(win, text="기간 휴가자 표시 글꼴 (설정 인원 줄의 예: 홍길동(연차휴가))")
+        fm = ttk.LabelFrame(win, text="기간 휴가자 표시 글꼴 (기타 인원 줄의 예: 홍길동(12/22~12/24))")
         fm.grid(row=half + 2, column=0, columnspan=2, sticky="ew", padx=10, pady=(10, 0))
         ttk.Label(fm, text="크기").pack(side="left", padx=(8, 0), pady=6)
         base_sz = abs(int(tkfont.nametofont("TkDefaultFont").cget("size")))
@@ -2774,8 +2776,7 @@ class App(tk.Tk):
         try:
             show = not self.var_enddate.get() and self.focus_get() is not self.ent_enddate
             if show:
-                bg = ttk.Style(self).lookup("TEntry", "fieldbackground") or "white"
-                self.lbl_ed_hint.configure(bg=bg)
+                self.lbl_ed_hint.configure(bg=T.get("field", "white"))
                 self.lbl_ed_hint.place(x=4, rely=0.5, anchor="w")
             else:
                 self.lbl_ed_hint.place_forget()
