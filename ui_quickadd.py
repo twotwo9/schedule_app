@@ -5,9 +5,8 @@ import datetime as dt
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-import report
 from db import FMT, add_event
-from settings_io import BASE_DIR, load_reasons, load_titles
+from settings_io import load_reasons, load_titles
 from timeutil import check_end, normalize_time, parse_end_date
 from ui_widgets import make_time_row
 from winapi import set_hangul_mode, set_titlebar_color
@@ -37,7 +36,6 @@ class QuickAddMixin:
             pass
         v_title, v_memo = tk.StringVar(), tk.StringVar()
         v_time, v_end, v_reason = tk.StringVar(), tk.StringVar(), tk.StringVar()
-        v_leave = tk.StringVar()
         f = ttk.Frame(win, padding=10)
         f.pack(fill="both", expand=True)
         f.columnconfigure(1, weight=1)
@@ -61,11 +59,6 @@ class QuickAddMixin:
         e_enddate.grid(row=3, column=1, sticky="w", padx=4, pady=2)
         ttk.Label(f, text="(비우면 하루 일정, 예: 12/29)").grid(
             row=3, column=2, columnspan=2, sticky="w", padx=4, pady=2)
-        ttk.Label(f, text="차감 휴가").grid(row=4, column=0, sticky="w", padx=4, pady=2)
-        ttk.Combobox(f, textvariable=v_leave, values=[""] + report.ITEMS, state="readonly",
-                     width=10, height=10).grid(row=4, column=1, sticky="w", padx=4, pady=2)
-        ttk.Label(f, text="(반가·조퇴일 때 선택)").grid(
-            row=4, column=2, columnspan=2, sticky="w", padx=4, pady=2)
 
         def close(_e=None):
             self.quick_win = None
@@ -110,21 +103,14 @@ class QuickAddMixin:
                     "시간은 HH:MM 형식으로 입력하고, 종료 시간은 시작 시간 이후로 입력하세요.",
                     parent=win)
                 return
-            q_reason = v_reason.get().strip()
-            q_leave = v_leave.get().strip() if report.uses_leave_type(BASE_DIR, q_reason) else ""
-            if report.needs_leave_type(BASE_DIR, q_reason) and not q_leave:
-                messagebox.showwarning(
-                    "입력 오류", f"'{q_reason}'은(는) 차감할 휴가를 '차감 휴가'에서 선택하세요.",
-                    parent=win)
-                return
             add_event(title, event_dt, v_memo.get().strip(), bool(start),
-                      q_reason, end_time, end_date, q_leave)
+                      v_reason.get().strip(), end_time, end_date)
             close()
             self.refresh_marks()
             self.refresh_list()
 
         bt = ttk.Frame(f)
-        bt.grid(row=5, column=0, columnspan=4, pady=(8, 0))
+        bt.grid(row=4, column=0, columnspan=4, pady=(8, 0))
         ttk.Button(bt, text="등록", command=submit).pack(side="left", padx=3)
         ttk.Button(bt, text="닫기", command=close).pack(side="left", padx=3)
         e_title.bind("<Return>", lambda e: e_memo.focus_set())

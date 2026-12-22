@@ -4,7 +4,6 @@ import datetime as dt
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-import report
 from db import (
     FMT,
     add_event,
@@ -14,7 +13,7 @@ from db import (
     events_covering,
     update_event)
 from holidays_kr import holiday_name, lunar_text
-from settings_io import BASE_DIR, load_reasons, load_settings, load_titles, save_settings
+from settings_io import load_reasons, load_settings, load_titles, save_settings
 from timeutil import check_end, normalize_time, parse_end_date, time_text
 from ui_appearance import AppearanceMixin
 from ui_calendar import make_calendar
@@ -141,15 +140,8 @@ class App(WindowMixin, AppearanceMixin, SettingsMixin, DutyMixin, QuickAddMixin,
         self.var_enddate.trace_add("write", lambda *a: self._update_ed_hint())
         self.bind_all("<Button-1>", self._release_enddate_focus, add="+")
         self._update_ed_hint()
-        self.var_leave = tk.StringVar()
-        ttk.Label(form, text="차감 휴가").grid(row=3, column=0, sticky="w", padx=4, pady=2)
-        ttk.Combobox(form, textvariable=self.var_leave, values=[""] + report.ITEMS,
-                     state="readonly", width=10, height=10).grid(
-            row=3, column=1, sticky="w", padx=4, pady=2)
-        ttk.Label(form, text="(반가·조퇴일 때 선택)").grid(
-            row=3, column=2, columnspan=2, sticky="w", padx=4, pady=2)
         btns = ttk.Frame(form)
-        btns.grid(row=4, column=0, columnspan=4, pady=6)
+        btns.grid(row=3, column=0, columnspan=4, pady=6)
         self.btn_add = ttk.Button(btns, text="등록", command=self.on_add)
         self.btn_add.pack(side="left", padx=2)
         self.btn_cancel = ttk.Button(btns, text="수정 취소", command=self.end_edit)
@@ -464,18 +456,12 @@ class App(WindowMixin, AppearanceMixin, SettingsMixin, DutyMixin, QuickAddMixin,
 
         memo = self.var_memo.get().strip()
         reason = self.var_reason.get().strip()
-        leave_type = (self.var_leave.get().strip()
-                      if report.uses_leave_type(BASE_DIR, reason) else "")
-        if report.needs_leave_type(BASE_DIR, reason) and not leave_type:
-            return messagebox.showwarning(
-                "입력 오류", f"'{reason}'은(는) 차감할 휴가를 '차감 휴가'에서 선택하세요.")
         if self.editing_id is not None:
             update_event(self.editing_id, title, event_dt, memo, has_time, reason, end_time,
-                         end_date, leave_type)
+                         end_date)
             self.end_edit()
         else:
-            add_event(title, event_dt, memo, has_time, reason, end_time, end_date, leave_type)
-        self.var_leave.set("")
+            add_event(title, event_dt, memo, has_time, reason, end_time, end_date)
         self.var_enddate.set("")
         self.var_title.set("")
         self.var_memo.set("")
@@ -592,7 +578,6 @@ class App(WindowMixin, AppearanceMixin, SettingsMixin, DutyMixin, QuickAddMixin,
         self.var_time.set(ev["event_dt"][11:] if has_time else "")
         self.var_end.set(ev["end_time"] or "")
         self.var_enddate.set((ev["end_date"] or "")[5:].replace("-", "/"))
-        self.var_leave.set(ev["leave_type"] or "")
         self.btn_add.configure(text="수정 저장")
         self.btn_cancel.pack(side="left", padx=2)
         self.focus_title_end()
@@ -626,7 +611,6 @@ class App(WindowMixin, AppearanceMixin, SettingsMixin, DutyMixin, QuickAddMixin,
         self.var_time.set("")
         self.var_end.set("")
         self.var_enddate.set("")
-        self.var_leave.set("")
         self.btn_add.configure(text="등록")
         self.btn_cancel.pack_forget()
 

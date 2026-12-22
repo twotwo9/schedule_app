@@ -64,6 +64,18 @@ def load_quota(base_dir):
     return out
 
 
+def list_needing_type(year, events, roster, reason_rules, holiday_fn, base_dir):
+    """차감 휴가가 지정되지 않은 반가·조퇴 일정 [(id, 날짜, 제목, 사유)] (일정당 한 건)"""
+    _, issues = compute_usage(year, events, roster, reason_rules, load_categories(base_dir),
+                              holiday_fn)
+    seen, out = set(), []
+    for eid, d, title, reason in issues["unclassified"]:
+        if eid not in seen:
+            seen.add(eid)
+            out.append((eid, d, title, reason))
+    return sorted(out, key=lambda x: (x[1], x[0]))
+
+
 def needs_leave_type(base_dir, reason):
     """반가·조퇴처럼 차감 항목을 사람이 골라야 하는 사유인가 (기본 항목이 비어 있을 때)"""
     ent = load_categories(base_dir).get((reason or "").strip())

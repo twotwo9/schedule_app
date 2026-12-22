@@ -8,7 +8,7 @@ import tkinter.font as tkfont
 from tkinter import ttk, messagebox, filedialog
 
 import report
-from db import DB_PATH, db
+from db import DB_PATH, db, set_leave_type
 from holidays_kr import holiday_name
 from settings_io import (
     BASE_DIR,
@@ -378,6 +378,7 @@ class SettingsMixin:
                    command=lambda: self.export_leave_report(win)).pack(side="left", padx=6)
         ttk.Label(box_rep, justify="left", wraplength=340,
                   text="연차·특별휴가 등 8개 항목 사용일수를 사람별·월별·날짜별로 저장합니다. "
+                       "반가·조퇴는 저장할 때 차감할 휴가를 고르는 창이 뜹니다. "
                        "부여 일수는 leave_quota.txt, 반가·조퇴 설정은 leave_categories.txt "
                        "(프로그램 폴더)에서 고칩니다.").pack(anchor="w", pady=(6, 0))
 
@@ -447,12 +448,66 @@ class SettingsMixin:
             except Exception as e:
                 messagebox.showerror("열기 실패", str(e))
 
+    def _ask_leave_types(self, parent, items):
+        """차감 휴가가 정해지지 않은 반가·조퇴 일정에 대해 항목을 고르는 창. 계속하면 True"""
+        win = tk.Toplevel(parent)
+        win.title("차감 휴가 지정")
+        win.configure(bg=T["bg"])
+        win.transient(parent)
+        win.geometry("540x420")
+        ttk.Label(win, justify="left", wraplength=500,
+                  text=f"차감 휴가가 정해지지 않은 반가·조퇴 {len(items)}건입니다. 차감할 휴가를 "
+                       "고르세요. 고르지 않으면 '미분류'로 집계됩니다.").pack(
+            anchor="w", padx=12, pady=(10, 4))
+        sf = ScrollFrame(win, padding=6)
+        sf.pack(fill="both", expand=True, padx=8)
+        choices = {}
+        for eid, d, title, reason in items:
+            row = ttk.Frame(sf.inner)
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=f"{d[5:].replace('-', '/')}  {title} ({reason})",
+                      width=34).pack(side="left")
+            v = tk.StringVar()
+            ttk.Combobox(row, textvariable=v, values=[""] + report.ITEMS, state="readonly",
+                         width=10, height=10).pack(side="left", padx=6)
+            choices[eid] = v
+        result = {"go": False}
+
+        def apply_and_go():
+            for eid, v in choices.items():
+                if v.get():
+                    set_leave_type(eid, v.get())
+            result["go"] = True
+            win.destroy()
+
+        def skip():
+            result["go"] = True
+            win.destroy()
+
+        bt = ttk.Frame(win)
+        bt.pack(pady=8)
+        ttk.Button(bt, text="적용 후 저장", command=apply_and_go).pack(side="left", padx=4)
+        ttk.Button(bt, text="건너뛰고 저장", command=skip).pack(side="left", padx=4)
+        ttk.Button(bt, text="취소", command=win.destroy).pack(side="left", padx=4)
+        win.grab_set()
+        parent.wait_window(win)
+        return result["go"]
+
     def export_leave_report(self, parent):
         """휴가 통계를 엑셀 파일로 저장 (집계는 report.py)"""
         try:
             year = int(self.var_report_year.get())
         except ValueError:
             return messagebox.showwarning("입력 오류", "연도를 숫자로 입력하세요.", parent=parent)
+        try:
+            with db() as c:
+                events = c.execute("SELECT * FROM events ORDER BY event_dt, id").fetchall()
+            items = report.list_needing_type(
+                year, events, load_roster(), dict(load_reason_rules()), holiday_name, BASE_DIR)
+        except Exception as e:
+            return messagebox.showerror("저장 실패", str(e), parent=parent)
+        if items and not self._ask_leave_types(parent, items):
+            return
         path = filedialog.asksaveasfilename(
             parent=parent, title="휴가 통계 저장", initialdir=BASE_DIR,
             initialfile=f"leave_stats_{year}.xlsx", defaultextension=".xlsx",
