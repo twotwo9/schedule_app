@@ -135,6 +135,7 @@ def load_reasons():
 
 WORK_START, WORK_END = "09:00", "18:00"   # 근무 시간 (부재 시간 판정 기준)
 STATUS_PATH = os.path.join(BASE_DIR, "duty_statuses.txt")
+HOLIDAYS_EXTRA_PATH = os.path.join(BASE_DIR, "holidays_extra.txt")
 DEFAULT_STATUS = ["병가", "장례", "결혼", "육아휴가", "출장", "교육", "휴가", "출근"]
 ROSTER_PATH = os.path.join(BASE_DIR, "staff_roster.txt")
 DEFAULT_ROSTER = ["이여행", "고윤철", "박동열", "박행철", "손창오", "윤건호", "신기영",
@@ -487,9 +488,8 @@ def _lunar_to_solar(year, month, day):
 def _extra_holidays():
     """holidays_extra.txt: '2026-06-03, 지방선거일' 형식으로 임시공휴일·선거일 등을 추가"""
     out = {}
-    path = os.path.join(BASE_DIR, "holidays_extra.txt")
     try:
-        with open(path, "r", encoding="utf-8-sig") as f:
+        with open(HOLIDAYS_EXTRA_PATH, "r", encoding="utf-8-sig") as f:
             for line in f:
                 line = line.strip()
                 if not line or line.startswith("#"):
@@ -506,6 +506,13 @@ def _extra_holidays():
 
 def korean_holidays(year):
     """{날짜: 이름} 해당 연도의 법정 공휴일(대체공휴일 포함)"""
+    try:
+        stamp = os.path.getmtime(HOLIDAYS_EXTRA_PATH)
+    except OSError:
+        stamp = 0
+    if _HOL_CACHE.get("stamp") != stamp:       # 추가 공휴일 파일이 바뀌면 다시 계산
+        _HOL_CACHE.clear()
+        _HOL_CACHE["stamp"] = stamp
     if year in _HOL_CACHE:
         return _HOL_CACHE[year]
     D = dt.date
@@ -2226,7 +2233,8 @@ class App(tk.Tk):
                   justify="left").pack(anchor="w", pady=6)
         for title, path in (("사유 목록 파일", REASONS_PATH),
                             ("제목 목록 파일", TITLES_PATH), ("재적 명단 파일", ROSTER_PATH),
-                            ("근무자 상태 목록 파일", STATUS_PATH)):
+                            ("근무자 상태 목록 파일", STATUS_PATH),
+                            ("추가 공휴일 파일", HOLIDAYS_EXTRA_PATH)):
             row = ttk.Frame(tab_info)
             row.pack(fill="x", pady=6)
             ttk.Label(row, text=f"{title}:\n{path}", wraplength=270, justify="left").pack(
@@ -2886,6 +2894,14 @@ class App(tk.Tk):
         self.apply_detail_rows()
 
     def open_in_notepad(self, path):
+        if path == HOLIDAYS_EXTRA_PATH and not os.path.exists(path):
+            try:
+                with open(path, "w", encoding="utf-8-sig") as f:
+                    f.write("# 추가 공휴일 - 한 줄에 하나씩 '날짜, 이름' 형식으로 입력 (예: 2026-06-03, 지방선거일)\n"
+                            "# 임시공휴일·선거일처럼 프로그램이 미리 알 수 없는 날을 추가합니다.\n"
+                            "# 저장 후 달력의 달을 다시 넘기면 반영됩니다.\n")
+            except OSError as e:
+                return messagebox.showerror("파일 만들기 실패", str(e))
         if not os.path.exists(path):
             return messagebox.showinfo("파일 없음", f"아직 만들어지지 않은 파일입니다.\n{path}")
         try:
@@ -3075,6 +3091,12 @@ class App(tk.Tk):
         e_memo = ttk.Entry(f, textvariable=v_memo, width=34)
         e_memo.grid(row=1, column=1, columnspan=3, sticky="ew", padx=4, pady=2)
         c_time, c_end = make_time_row(f, 2, v_time, v_end)
+        v_enddate = tk.StringVar()
+        ttk.Label(f, text="종료일").grid(row=3, column=0, sticky="w", padx=4, pady=2)
+        e_enddate = ttk.Entry(f, textvariable=v_enddate, width=10)
+        e_enddate.grid(row=3, column=1, sticky="w", padx=4, pady=2)
+        ttk.Label(f, text="(비우면 하루 일정, 예: 12/29)").grid(
+            row=3, column=2, columnspan=2, sticky="w", padx=4, pady=2)
 
         def close(_e=None):
             self.quick_win = None
@@ -3095,6 +3117,22 @@ class App(tk.Tk):
                                        parent=win)
                 return
             try:
+                end_date = parse_end_date(date_str, v_enddate.get())
+            except ValueError:
+                messagebox.showwarning(
+                    "입력 오류",
+                    "종료일은 시작 날짜와 같거나 이후의 날짜로 입력하세요. (예: 12/29)",
+                    parent=win)
+                return
+            if end_date:
+                if not v_reason.get().strip():
+                    messagebox.showwarning("입력 오류", "여러 날 일정은 사유를 입력하세요.",
+                                           parent=win)
+                    return
+                start = ""
+                v_time.set("")
+                v_end.set("")
+            try:
                 event_dt = dt.datetime.strptime(f"{date_str} {start or '00:00'}", FMT)
                 end_time = check_end(event_dt, v_end.get(), bool(start))
             except ValueError:
@@ -3104,19 +3142,20 @@ class App(tk.Tk):
                     parent=win)
                 return
             add_event(title, event_dt, v_memo.get().strip(), bool(start),
-                      v_reason.get().strip(), end_time)
+                      v_reason.get().strip(), end_time, end_date)
             close()
             self.refresh_marks()
             self.refresh_list()
 
         bt = ttk.Frame(f)
-        bt.grid(row=3, column=0, columnspan=4, pady=(8, 0))
+        bt.grid(row=4, column=0, columnspan=4, pady=(8, 0))
         ttk.Button(bt, text="등록", command=submit).pack(side="left", padx=3)
         ttk.Button(bt, text="닫기", command=close).pack(side="left", padx=3)
         e_title.bind("<Return>", lambda e: e_memo.focus_set())
         e_memo.bind("<Return>", lambda e: c_time.focus_set())
         c_time.bind("<Return>", lambda e: c_end.focus_set())
-        c_end.bind("<Return>", submit)
+        c_end.bind("<Return>", lambda e: e_enddate.focus_set())
+        e_enddate.bind("<Return>", submit)
         win.bind("<Escape>", close)
         win.protocol("WM_DELETE_WINDOW", close)
         for e in (e_title, e_memo):
