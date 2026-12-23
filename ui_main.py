@@ -2552,13 +2552,16 @@ class App(tk.Tk):
                       f" · 휴가 {n_leave}명 · 기타 {n_other}명"))
             self._set_wrapped(self.lbl_work, f"{cur} 근무 {len(names)}명:",
                               [tag(n) for n in order(names)])
-            self._set_wrapped(self.lbl_pm_in, f"오전 부재 {len(pm_in)}명:",
-                              [f"{n}({pm_in[n]})" for n in roster if n in pm_in])
-            self._set_wrapped(self.lbl_pm_out, f"오후 부재 {len(pm_out)}명:",
-                              [f"{n}({pm_out[n]})" for n in sorted(
-                                  (x for x in roster if x in pm_out),
-                                  key=lambda x: self._pm_t.get(x, "99:99"))])
             _, ov = self.duty_overrides()
+            # 인원별 상태 설정에서 직접 지정한 인원은 '기타 인원'에만 표시 (오전/오후 부재에서 제외)
+            set_man = {n for n in roster if ov.get(n) and ov[n] != "(자동)"}
+            pin_names = [n for n in roster if n in pm_in and n not in set_man]
+            pout_names = [n for n in roster if n in pm_out and n not in set_man]
+            self._set_wrapped(self.lbl_pm_in, f"오전 부재 {len(pin_names)}명:",
+                              [f"{n}({pm_in[n]})" for n in pin_names])
+            self._set_wrapped(self.lbl_pm_out, f"오후 부재 {len(pout_names)}명:",
+                              [f"{n}({pm_out[n]})" for n in sorted(
+                                  pout_names, key=lambda x: self._pm_t.get(x, "99:99"))])
             multi = getattr(self, "_multi", {})
             man = [f"{n}({ov[n]})" for n in roster if ov.get(n) and ov[n] != "(자동)"]
             man += [(f"{n}({multi[n]})", "multi") for n in roster if n in multi
