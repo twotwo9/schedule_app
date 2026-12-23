@@ -13,6 +13,22 @@ DEFAULT_REASONS = ["특별휴가", "수방휴가", "제설휴가", "연차휴가
                    "생일휴가", "돌봄휴가", "건강검진", "경조사"]
 
 
+def _decode_lines(raw):
+    """바이트를 줄 목록으로 변환. UTF-16(메모장 '유니코드'), UTF-8, cp949가 섞여 있어도 읽는다"""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16").splitlines()
+    try:
+        return raw.decode("utf-8-sig").splitlines()
+    except UnicodeDecodeError:
+        out = []
+        for ln in raw.splitlines():       # 줄마다 UTF-8을 먼저, 안 되면 cp949
+            try:
+                out.append(ln.decode("utf-8"))
+            except UnicodeDecodeError:
+                out.append(ln.decode("cp949", errors="replace"))
+        return out
+
+
 def load_list(path, defaults, header):
     """한 줄에 하나씩 적은 목록 파일 읽기(#은 주석). 없으면 기본값으로 생성"""
     if not os.path.exists(path):
@@ -21,17 +37,14 @@ def load_list(path, defaults, header):
                 f.write(header + "\n" + "\n".join(defaults) + "\n")
         except OSError:
             return list(defaults)
-    for enc in ("utf-8-sig", "cp949"):
-        try:
-            with open(path, encoding=enc) as f:
-                items = [ln.strip() for ln in f
-                         if ln.strip() and not ln.strip().startswith("#")]
-            return items or list(defaults)
-        except UnicodeDecodeError:
-            continue
-        except OSError:
-            break
-    return list(defaults)
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        items = [ln.strip().lstrip("\ufeff") for ln in _decode_lines(raw)]
+        items = [ln for ln in items if ln and not ln.startswith("#")]
+        return items or list(defaults)
+    except (OSError, UnicodeError):
+        return list(defaults)
 
 
 _TIME_RANGE = re.compile(r"(\d{1,2})\s*:\s*(\d{2})\s*[~\-]\s*(\d{1,2})\s*:\s*(\d{2})")

@@ -52,6 +52,7 @@ class DutyMixin:
         self._pm_man = st.pm_man
         self._multi = st.multi
         self._pm_t = st.pm_t
+        self._pm_in_t = st.pm_in_t
         return today, roster, st.work, st.leave, st.other
 
     @staticmethod
@@ -71,7 +72,8 @@ class DutyMixin:
             st = duty.DutyState(
                 today=today, roster=roster, work=work, leave=leave, other=other,
                 pm_in=self._pm[0], pm_out=self._pm[1], pm_work=self._pm[2],
-                pm_man=self._pm_man, pm_t=self._pm_t, multi=getattr(self, "_multi", {}))
+                pm_man=self._pm_man, pm_t=self._pm_t, multi=getattr(self, "_multi", {}),
+                pm_in_t=getattr(self, "_pm_in_t", {}))
             _, ov = self.duty_overrides()
             v = duty.build_view(st, ov, dt.datetime.now().strftime("%H:%M"),
                                 self.duty_switch_time())
@@ -233,7 +235,7 @@ class DutyMixin:
         win.transient(self)
         ttk.Label(win, text="일정에 사유가 있으면 자동으로 휴가 처리됩니다. 그 밖의 상황은 "
                             "직접 고르거나 입력하세요.\n'출근'을 고르면 일정과 관계없이 근무자로 처리합니다. "
-                            "(오늘 하루만 적용)\n상태 목록은 duty_statuses.txt에서 수정합니다.", justify="left").grid(
+                            "(오늘 하루만 적용)\n상태 목록 파일: " + f"{STATUS_PATH} (항목 {len(self.duty_status_list()) - 1}개)", justify="left").grid(
             row=0, column=0, columnspan=2, sticky="w", padx=10, pady=(10, 6))
         vars_ = {}
         half = (len(roster) + 1) // 2
@@ -244,7 +246,8 @@ class DutyMixin:
             ttk.Label(f, text=name, width=7).pack(side="left")
             v = tk.StringVar(value=ov.get(name, "(자동)"))
             vars_[name] = v
-            cbx = ttk.Combobox(f, textvariable=v, values=self.duty_status_list(), width=10)
+            cbx = ttk.Combobox(f, textvariable=v, values=self.duty_status_list(), width=14,
+                           height=20)
             cbx.configure(postcommand=lambda c=cbx: c.configure(values=self.duty_status_list()))
             cbx.pack(side="left")
             if name in leave and ov.get(name, "(자동)") == "(자동)":
