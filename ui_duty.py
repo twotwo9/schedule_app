@@ -53,6 +53,7 @@ class DutyMixin:
         self._multi = st.multi
         self._pm_t = st.pm_t
         self._pm_in_t = st.pm_in_t
+        self._ev = (st.ev_in, st.ev_out)
         return today, roster, st.work, st.leave, st.other
 
     @staticmethod
@@ -73,7 +74,8 @@ class DutyMixin:
                 today=today, roster=roster, work=work, leave=leave, other=other,
                 pm_in=self._pm[0], pm_out=self._pm[1], pm_work=self._pm[2],
                 pm_man=self._pm_man, pm_t=self._pm_t, multi=getattr(self, "_multi", {}),
-                pm_in_t=getattr(self, "_pm_in_t", {}))
+                pm_in_t=getattr(self, "_pm_in_t", {}),
+                ev_in=self._ev[0], ev_out=self._ev[1])
             _, ov = self.duty_overrides()
             v = duty.build_view(st, ov, dt.datetime.now().strftime("%H:%M"),
                                 self.duty_switch_time())
