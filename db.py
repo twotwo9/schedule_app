@@ -52,26 +52,13 @@ def add_event(title, event_dt, memo, has_time, reason="", end_time="", end_date=
 
 
 def update_event(event_id, title, event_dt, memo, has_time, reason="", end_time="",
-                 end_date="", leave_type=None):
-    """leave_type이 None이면 저장된 차감 휴가 값을 건드리지 않는다"""
+                 end_date="", leave_type=""):
     with db() as c:
-        if leave_type is None:
-            c.execute(
-                "UPDATE events SET title=?, event_dt=?, memo=?, alert=?, reason=?, "
-                "end_time=?, end_date=? WHERE id=?",
-                (title, event_dt.strftime(FMT), memo, int(has_time), reason, end_time,
-                 end_date, event_id))
-        else:
-            c.execute(
-                "UPDATE events SET title=?, event_dt=?, memo=?, alert=?, reason=?, "
-                "end_time=?, end_date=?, leave_type=? WHERE id=?",
-                (title, event_dt.strftime(FMT), memo, int(has_time), reason, end_time,
-                 end_date, leave_type, event_id))
-
-
-def set_leave_type(event_id, leave_type):
-    with db() as c:
-        c.execute("UPDATE events SET leave_type=? WHERE id=?", (leave_type, event_id))
+        c.execute(
+            "UPDATE events SET title=?, event_dt=?, memo=?, alert=?, reason=?, "
+            "end_time=?, end_date=?, leave_type=? WHERE id=?",
+            (title, event_dt.strftime(FMT), memo, int(has_time), reason, end_time, end_date,
+             leave_type, event_id))
 
 
 def delete_event(event_id):

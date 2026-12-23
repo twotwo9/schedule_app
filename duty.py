@@ -5,23 +5,6 @@ from dataclasses import dataclass, field
 
 WORK_START, WORK_END = "09:00", "18:00"   # 근무 시간 (부재 시간 판정 기준)
 
-# 인원별 상태 중 기준 시각이 따로 있는 항목 (이름에 '오전'이 있으면 그 시각부터 근무,
-# '오후'가 있으면 그 시각까지 근무). 괄호·공백 모양은 달라도 같은 항목으로 본다.
-STATUS_TIMES = {"반전임(오전)": "14:00", "반전임(오후)": "14:00"}
-
-
-def _status_key(text):
-    return (text or "").replace("（", "(").replace("）", ")").replace(" ", "")
-
-
-def status_time(status, status_times=None):
-    """수동 상태의 기준 시각('HH:MM') 또는 None"""
-    table = STATUS_TIMES if status_times is None else status_times
-    for k, v in table.items():
-        if _status_key(k) == _status_key(status):
-            return v
-    return None
-
 
 @dataclass
 class DutyState:
@@ -36,7 +19,6 @@ class DutyState:
     pm_man: set = field(default_factory=set)    # 수동으로 지정한 오후 부재
     pm_t: dict = field(default_factory=dict)    # {이름: 오후 부재 시작 시각}
     multi: dict = field(default_factory=dict)   # {이름: '12/22~12/24'} 기간 휴가자
-    pm_in_t: dict = field(default_factory=dict)  # {이름: 근무 시작 시각} 오전 부재자가 출근하는 시각
 
 
 @dataclass
@@ -64,7 +46,7 @@ def day_part(r):
     return None
 
 
-def compute_duty_state(today, roster, overrides, events, rules, status_times=None):
+def compute_duty_state(today, roster, overrides, events, rules):
     """today: 'YYYY-MM-DD', roster: 재적 명단, overrides: {이름: 수동 상태},
     events: 오늘을 포함하는 일정들(events_covering 결과), rules: {사유: 'x' | (시작, 종료) | None}"""
     ov = overrides
@@ -72,7 +54,6 @@ def compute_duty_state(today, roster, overrides, events, rules, status_times=Non
     pm_in, pm_out, pm_man = {}, {}, set()
     pm_t = {}
     multi = {}
-    pm_in_t = {}
     for r in events:
         reason = (r["reason"] or "").strip()
         if not reason:
@@ -121,17 +102,6 @@ def compute_duty_state(today, roster, overrides, events, rules, status_times=Non
             pm_in.pop(name, None)
             pm_out.pop(name, None)
         elif st and st != "(자동)":
-            t_st = status_time(st, status_times)
-            if t_st and "오후" in st:   # 예: 반전임(오후) - t_st까지 근무, 이후 부재
-                pm_out[name] = f"{t_st} {st}"
-                pm_t[name] = t_st
-                continue
-            if t_st and "오전" in st:   # 예: 반전임(오전) - t_st 전까지 부재, 이후 근무
-                leave.pop(name, None)
-                other[name] = st
-                pm_in[name] = st
-                pm_in_t[name] = t_st
-                continue
             if "오후" in st:            # 오후반차 등: 오전 근무, 오후 조퇴
                 pm_out[name] = st
                 pm_man.add(name)
@@ -147,7 +117,7 @@ def compute_duty_state(today, roster, overrides, events, rules, status_times=Non
         today=today, roster=roster, work=work, leave=leave, other=other,
         pm_in=pm_in, pm_out=pm_out, pm_work=pm_work, pm_man=pm_man,
         pm_t={n: t for n, t in pm_t.items() if n in pm_out and n not in leave},
-        multi={n: "/".join(v) for n, v in multi.items()}, pm_in_t=pm_in_t)
+        multi={n: "/".join(v) for n, v in multi.items()})
 
 
 def build_view(state, overrides, now_hm, switch_hm):
@@ -157,9 +127,7 @@ def build_view(state, overrides, now_hm, switch_hm):
     # 오후 부재(조퇴) 예정자 중 아직 퇴근 시간 전인 사람은 근무자로 포함하고 시간 표시
     extra = {n for n, t in pm_t.items()
              if n not in pm_man and n not in other and now_hm < t}
-    # 출근 시각이 따로 있는 오전 부재자(예: 반전임(오전))는 그 시각 전까지 부재로 본다
-    late = {n for n, t in state.pm_in_t.items() if now_hm < t}
-    aft = [n for n in roster if (n in state.pm_work and n not in late) or n in extra]
+    aft = [n for n in roster if n in state.pm_work or n in extra]
 
     def tag(n):
         return f"{n}({pm_out[n]})" if n in extra else n
