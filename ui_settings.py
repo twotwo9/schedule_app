@@ -4,6 +4,7 @@ import os
 import subprocess
 import datetime as dt
 import tkinter as tk
+from detail_settings import build_detail_table_settings
 import tkinter.font as tkfont
 from tkinter import ttk, messagebox, filedialog
 
@@ -292,8 +293,9 @@ class SettingsMixin:
                    command=self.reset_colors).pack(anchor="w", pady=(12, 0))
         self.refresh_swatches()
 
-        tab_duty = ttk.Frame(nb, padding=12)
-        nb.add(tab_duty, text="근무자 설정")
+        sf_duty = ScrollFrame(nb)
+        nb.add(sf_duty, text="근무자 설정")
+        tab_duty = sf_duty.inner
         box_sw = ttk.LabelFrame(tab_duty, text="근무자 명단 변경 시간", padding=10)
         box_sw.pack(fill="x")
         ttk.Label(box_sw, justify="left", wraplength=340,
@@ -324,6 +326,8 @@ class SettingsMixin:
         ttk.Button(row_sw, text="기본(12:00)", command=lambda: apply_switch("12:00")).pack(
             side="left")
         cb_sw.bind("<Return>", lambda e: apply_switch(v_sw.get()))
+
+        build_detail_table_settings(self, tab_duty)     # 상세 현황 표 설정
 
         box_df = ttk.LabelFrame(tab_duty, text="근무자 현황 글꼴 (변경 즉시 적용·저장)", padding=10)
         box_df.pack(fill="x", pady=(14, 0))

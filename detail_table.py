@@ -9,9 +9,11 @@ import os
 import sys
 import traceback
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk
 
 PAD_X, PAD_Y = 6, 3
+ALIGN = {"left": ("w", "left"), "center": ("center", "center"), "right": ("e", "right")}
 
 
 def _log_error():
@@ -52,6 +54,8 @@ class DetailTable(tk.Frame):
         self._job = None
         self._rows_dirty = True
         self._head_labels = []
+        self._opt_fn = None         # 설정(글꼴, 색, 간격, 정렬, 열 이름)을 돌려주는 함수
+        self._act_cache = {}
         self._samples = {}          # 칸별 가로 크기 기준 글자 {열: (글자, ...)}
         self._fixed = set()         # 기준 글자로만 가로 크기를 정하는 열 (내용이 길면 줄바꿈)
         self._slots = []            # 재사용하는 줄(칸 묶음). 기록 줄과 빈 줄이 같은 칸을 번갈아 쓴다 (깜박임 방지)
@@ -89,6 +93,40 @@ class DetailTable(tk.Frame):
             self._text[col] = text
             self._rows_dirty = True
             self._schedule()
+
+    def set_options_provider(self, fn):
+        """설정 딕셔너리를 돌려주는 함수 등록 (detail_* 설정 키를 읽어 표에 적용)"""
+        self._opt_fn = fn
+        self._rows_dirty = True
+        self._schedule()
+
+    def apply_options(self):
+        self._rows_dirty = True
+        self._schedule()
+
+    def _get_opts(self):
+        try:
+            o = self._opt_fn() if self._opt_fn else {}
+        except Exception:
+            o = {}
+        return o if isinstance(o, dict) else {}
+
+    def _custom_font(self, o, prefix, base):
+        fam = o.get(f"detail_{prefix}_family") or ""
+        size = o.get(f"detail_{prefix}_size")
+        bold = o.get(f"detail_{prefix}_bold")
+        if not fam and not size and bold is None:
+            return base
+        try:
+            act = self._act_cache.get(base)
+            if act is None:
+                act = self._act_cache[base] = tkfont.Font(root=self, font=base).actual()
+            f = fam or act["family"]
+            s = int(size) if size else abs(int(act["size"]))
+            b = bool(bold) if bold is not None else act["weight"] == "bold"
+            return (f, s, "bold" if b else "normal")
+        except Exception:
+            return base
 
     def set_samples(self, col, samples, fixed=False):
         """열의 가로 크기를 정하는 기준 글자들. fixed=True면 그 글자 폭으로 고정(긴 내용은 줄바꿈),
@@ -287,6 +325,19 @@ class DetailTable(tk.Frame):
             c["line"] = "#%02x%02x%02x" % tuple(int((a + (b - a) * k) / 257) for a, b in ((r1, r2), (g1, g2), (b1, b2)))
         except tk.TclError:
             c["line"] = "#cccccc"
+        o = self._get_opts()
+        c["font"] = self._custom_font(o, "body", c["font"])
+        c["hfont"] = self._custom_font(o, "head", c["hfont"])
+        if o.get("detail_body_color"):
+            c["fg"] = str(o["detail_body_color"])
+        if o.get("detail_head_color"):
+            c["hfg"] = str(o["detail_head_color"])
+        try:
+            c["padx"] = max(0, min(30, int(o.get("detail_pad_x", PAD_X))))
+        except (TypeError, ValueError):
+            c["padx"] = PAD_X
+        c["align"] = tuple(o.get(f"detail_align_{k}") or "center" for k in self.columns)
+        c["names"] = tuple(str(o.get(f"detail_name_{k}") or "") for k in self.columns)
         return c
 
     def restyle(self):
@@ -363,14 +414,17 @@ class DetailTable(tk.Frame):
         if not self._head_labels:
             self._head_labels = [self._mk_label(self.head, 0, i) for i in range(n)]
         for i, col in enumerate(self.columns):
-            self._set(self._head_labels[i], text=self._text[col], font=c["hfont"], bg=c["hbg"], fg=c["hfg"])
+            anc, jus = ALIGN.get(c["align"][i], ALIGN["center"])
+            self._set(self._head_labels[i], text=c["names"][i] or self._text[col], font=c["hfont"],
+                      bg=c["hbg"], fg=c["hfg"], anchor=anc, justify=jus, padx=c["padx"])
         for r, row in enumerate(self._rows):
             lbs = self._slot(r)
             row["labels"] = lbs
             self._slot_iid[r] = row["iid"]
             for i, lb in enumerate(lbs):
+                anc, jus = ALIGN.get(c["align"][i], ALIGN["center"])
                 self._set(lb, text=row["values"][i] if i < len(row["values"]) else "",
-                          font=c["font"], bg=c["bg"], fg=c["fg"])
+                          font=c["font"], bg=c["bg"], fg=c["fg"], anchor=anc, justify=jus, padx=c["padx"])
                 if not lb.winfo_manager():
                     lb.grid()
         self.head.configure(bg=c["line"])
@@ -384,7 +438,7 @@ class DetailTable(tk.Frame):
         last = len(cols) - 1
         nat = []
         for i, col in enumerate(cols[:-1]):
-            w = self._measure(c["hfont"], self._text[col])
+            w = self._measure(c["hfont"], c["names"][i] or self._text[col])
             for s in self._samples.get(col, ()):
                 for line in s.split("\n"):
                     w = max(w, self._measure(c["font"], line))
@@ -393,7 +447,7 @@ class DetailTable(tk.Frame):
                     for line in (row["values"][i] if i < len(row["values"]) else "").split("\n"):
                         w = max(w, self._measure(c["font"], line))
             floor = 0 if col in self._samples else self._minw[col]
-            nat.append(max(floor, w + 2 * PAD_X + 2))
+            nat.append(max(floor, w + 2 * c["padx"] + 2))
         others = sum(nat)
         memo_min = self._minw[cols[last]]
         self.canvas.configure(width=others + memo_min)
@@ -409,9 +463,9 @@ class DetailTable(tk.Frame):
         for row in self._rows:
             for i, lb in enumerate(row["labels"]):
                 if i == last:
-                    wl = max(20, memo_w - 2 * PAD_X - 2)
+                    wl = max(20, memo_w - 2 * c["padx"] - 2)
                 elif cols[i] in self._fixed:        # 가로가 고정된 열은 넘치는 내용을 줄바꿈
-                    wl = max(20, nat[i] - 2 * PAD_X - 2)
+                    wl = max(20, nat[i] - 2 * c["padx"] - 2)
                 else:
                     wl = 0
                 self._set(lb, wraplength=wl)

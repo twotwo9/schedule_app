@@ -69,5 +69,10 @@
   "duty_pout_head_size": 8,
   "duty_pout_body_size": 8,
   "duty_man_head_size": 8,
-  "duty_man_body_size": 8
+  "duty_man_body_size": 8,
+  "detail_head_bold": false,
+  "detail_body_bold": false,
+  "detail_pad_x": 4,
+  "detail_align_title": "center",
+  "detail_name_time": "시간(날짜)"
 }
