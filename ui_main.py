@@ -2451,7 +2451,11 @@ class App(tk.Tk):
         rules = dict(load_reason_rules())
         from group_pick import is_work_reason
         load_titles()                      # 근무 항목 목록 갱신
+        _td = dt.date.fromisoformat(today)
+        day_off = _td.weekday() >= 5 or holiday_name(_td) is not None   # 휴일에는 여러 날 휴가에 포함하지 않음
         for r in events_covering(today):
+            if day_off and r["end_date"]:
+                continue
             reason = (r["reason"] or "").strip()
             if not reason:
                 continue
@@ -2583,7 +2587,8 @@ class App(tk.Tk):
                               [f"{n}({pm_out[n]})" for n in sorted(
                                   pout_names, key=lambda x: self._pm_t.get(x, "99:99"))])
             multi = getattr(self, "_multi", {})
-            man = [f"{n}({ov[n]})" for n in roster if ov.get(n) and ov[n] != "(자동)"]
+            man = [((f"{n}({multi[n]})", "multi") if n in multi else f"{n}({ov[n]})")
+               for n in roster if ov.get(n) and ov[n] != "(자동)"]     # 기간 휴가자는 기간 휴가자 글꼴로
             man += [(f"{n}({multi[n]})", "multi") for n in roster if n in multi
                     and not (ov.get(n) and ov[n] != "(자동)")]     # 여러 날 휴가자는 항상 맨 뒤
             self._set_wrapped(self.lbl_manual, "기타 인원:", man)

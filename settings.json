@@ -58,9 +58,9 @@
   "duty_pout_body_color": "#c0c0c0",
   "duty_man_body_color": "#c0c0c0",
   "duty_man_multi_color": "#9f9fff",
-  "detail_rows": 7,
+  "detail_rows": 9,
   "show_holidays": true,
-  "duty_man_multi_size": 9,
+  "duty_man_multi_size": 8,
   "duty_man_multi_bold": false,
   "duty_work_head_size": 9,
   "duty_work_body_size": 9,
@@ -78,6 +78,6 @@
   "detail_body_size": 8,
   "detail_head_size": 8,
   "detail_align_reason": "center",
-  "detail_halign_memo": "lcenter",
-  "detail_align_memo": "right"
+  "detail_halign_memo": "center",
+  "detail_align_memo": "left"
 }
