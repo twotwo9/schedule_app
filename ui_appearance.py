@@ -46,6 +46,7 @@ class AppearanceMixin:
                      bordercolor=T["border"], padding=4)
         st.map("TButton", background=[("active", T["accent"])],
                foreground=[("active", T["accent_fg"])])
+        st.configure("Compact.TButton", padding=(3, 1))   # 작은 버튼 여백
         st.configure("Slim.TButton", background=T["header"], foreground=T["fg"],
                      bordercolor=T["border"], padding=(2, 0), width=0)
         st.map("Slim.TButton", background=[("active", T["accent"])],

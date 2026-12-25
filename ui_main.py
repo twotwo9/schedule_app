@@ -238,7 +238,7 @@ def make_time_row(parent, row, v_start, v_end):
     ttk.Label(fr, text="~").pack(side="left", padx=10)
     b = ttk.Combobox(fr, textvariable=v_end, values=TIME_VALUES, width=9, height=12)
     b.pack(side="left")
-    ttk.Button(fr, text="시간 지우기", width=10,
+    ttk.Button(fr, style="Compact.TButton", text="시간 지우기",
                command=lambda: (v_start.set(""), v_end.set(""))).pack(side="left", padx=(10, 0))
     setup_time_combo(a, v_start)
     setup_time_combo(b, v_end)
@@ -1309,11 +1309,11 @@ class App(tk.Tk):
         self.update_tree_lines()
         act = ttk.Frame(detail)
         act.pack(fill="x", pady=4)
-        ttk.Button(act, text="선택 수정", command=self.on_edit).pack(
+        ttk.Button(act, style="Compact.TButton", text="선택 수정", command=self.on_edit).pack(
             side="left", expand=True, fill="x", padx=(0, 2))
-        ttk.Button(act, text="선택 삭제", command=self.on_delete).pack(
+        ttk.Button(act, style="Compact.TButton", text="선택 삭제", command=self.on_delete).pack(
             side="left", expand=True, fill="x", padx=(2, 2))
-        ttk.Button(act, text="전체 삭제", command=self.on_delete_all).pack(
+        ttk.Button(act, style="Compact.TButton", text="전체 삭제", command=self.on_delete_all).pack(
             side="left", expand=True, fill="x", padx=(2, 0))
 
         form = self.form = ttk.LabelFrame(right, text="일정 추가 (선택한 날짜)")
@@ -1362,9 +1362,9 @@ class App(tk.Tk):
         self._update_ed_hint()
         btns = ttk.Frame(form)
         btns.grid(row=3, column=0, columnspan=4, pady=6)
-        self.btn_add = ttk.Button(btns, text="등록", command=self.on_add)
+        self.btn_add = ttk.Button(btns, style="Compact.TButton", text="등록", command=self.on_add)
         self.btn_add.pack(side="left", padx=2)
-        self.btn_cancel = ttk.Button(btns, text="수정 취소", command=self.end_edit)
+        self.btn_cancel = ttk.Button(btns, style="Compact.TButton", text="수정 취소", command=self.end_edit)
 
         self.var_month_move = tk.BooleanVar(
             value=self.settings.get("month_move",
@@ -1413,7 +1413,7 @@ class App(tk.Tk):
         self.lbl_pm_out.pack(anchor="w", padx=6, pady=(0, 4), fill="x")
         foot = ttk.Frame(duty)
         foot.pack(side="bottom", fill="x", padx=6, pady=(10, 3))
-        ttk.Button(foot, text="설정", command=self.open_duty_settings).pack(side="right")
+        ttk.Button(foot, style="Compact.TButton", text="설정", command=self.open_duty_settings).pack(side="right")
         self.lbl_manual = self._make_duty_text(foot)
         self.lbl_manual.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.duty_labels = {"work": self.lbl_work, "pin": self.lbl_pm_in,
@@ -1482,6 +1482,7 @@ class App(tk.Tk):
                      bordercolor=T["border"], padding=4)
         st.map("TButton", background=[("active", T["accent"])],
                foreground=[("active", T["accent_fg"])])
+        st.configure("Compact.TButton", padding=(3, 1))   # 작은 버튼 여백
         st.configure("Slim.TButton", background=T["header"], foreground=T["fg"],
                      bordercolor=T["border"], padding=(2, 0), width=0)
         st.map("Slim.TButton", background=[("active", T["accent"])],
@@ -2003,6 +2004,8 @@ class App(tk.Tk):
                 side="left", padx=(4, 0))
         self.refresh_detail_swatches()
 
+        build_detail_table_settings(self, tab_view)     # 상세 현황 표 설정
+
         box_bt = ttk.LabelFrame(tab_view, text="박스 제목 글꼴 (변경 즉시 적용·저장)", padding=8)
         box_bt.pack(fill="x", pady=(14, 0))
         self.box_swatches = {}
@@ -2161,9 +2164,8 @@ class App(tk.Tk):
                    command=self.reset_colors).pack(anchor="w", pady=(12, 0))
         self.refresh_swatches()
 
-        sf_duty = ScrollFrame(nb)
-        nb.add(sf_duty, text="근무자 설정")
-        tab_duty = sf_duty.inner
+        tab_duty = ttk.Frame(nb, padding=12)
+        nb.add(tab_duty, text="근무자 설정")
         box_sw = ttk.LabelFrame(tab_duty, text="근무자 명단 변경 시간", padding=10)
         box_sw.pack(fill="x")
         ttk.Label(box_sw, justify="left", wraplength=340,
@@ -2194,8 +2196,6 @@ class App(tk.Tk):
         ttk.Button(row_sw, text="기본(12:00)", command=lambda: apply_switch("12:00")).pack(
             side="left")
         cb_sw.bind("<Return>", lambda e: apply_switch(v_sw.get()))
-
-        build_detail_table_settings(self, tab_duty)     # 상세 현황 표 설정
 
         box_df = ttk.LabelFrame(tab_duty, text="근무자 현황 글꼴 (변경 즉시 적용·저장)", padding=10)
         box_df.pack(fill="x", pady=(14, 0))

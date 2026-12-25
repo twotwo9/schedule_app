@@ -13,7 +13,9 @@ import tkinter.font as tkfont
 from tkinter import ttk
 
 PAD_X, PAD_Y = 6, 3
-ALIGN = {"left": ("w", "left"), "center": ("center", "center"), "right": ("e", "right")}
+# 좌중간: 첫 줄은 가운데, 둘째 줄부터는 첫 줄의 첫 글자 위치에 맞춰 왼쪽 정렬 (공백으로 위치를 맞춤)
+ALIGN = {"left": ("w", "left"), "center": ("center", "center"), "right": ("e", "right"),
+         "lcenter": ("w", "left")}
 
 
 def _log_error():
@@ -337,6 +339,7 @@ class DetailTable(tk.Frame):
         except (TypeError, ValueError):
             c["padx"] = PAD_X
         c["align"] = tuple(o.get(f"detail_align_{k}") or "center" for k in self.columns)
+        c["halign"] = tuple(o.get(f"detail_halign_{k}") or "center" for k in self.columns)
         c["names"] = tuple(str(o.get(f"detail_name_{k}") or "") for k in self.columns)
         return c
 
@@ -414,7 +417,7 @@ class DetailTable(tk.Frame):
         if not self._head_labels:
             self._head_labels = [self._mk_label(self.head, 0, i) for i in range(n)]
         for i, col in enumerate(self.columns):
-            anc, jus = ALIGN.get(c["align"][i], ALIGN["center"])
+            anc, jus = ALIGN.get(c["halign"][i], ALIGN["center"])
             self._set(self._head_labels[i], text=c["names"][i] or self._text[col], font=c["hfont"],
                       bg=c["hbg"], fg=c["hfg"], anchor=anc, justify=jus, padx=c["padx"])
         for r, row in enumerate(self._rows):
@@ -460,20 +463,50 @@ class DetailTable(tk.Frame):
             self.body.grid_columnconfigure(i, minsize=w, weight=1 if i == last else 0)
             self.head.grid_columnconfigure(i, minsize=memo_min if i == last else w,
                                            weight=1 if i == last else 0)
+        wls = []
+        for i in range(len(cols)):
+            if i == last:
+                wls.append(max(20, memo_w - 2 * c["padx"] - 2))
+            elif cols[i] in self._fixed:            # 가로가 고정된 열은 넘치는 내용을 줄바꿈
+                wls.append(max(20, nat[i] - 2 * c["padx"] - 2))
+            else:
+                wls.append(0)
         for row in self._rows:
             for i, lb in enumerate(row["labels"]):
-                if i == last:
-                    wl = max(20, memo_w - 2 * c["padx"] - 2)
-                elif cols[i] in self._fixed:        # 가로가 고정된 열은 넘치는 내용을 줄바꿈
-                    wl = max(20, nat[i] - 2 * c["padx"] - 2)
-                else:
-                    wl = 0
-                self._set(lb, wraplength=wl)
+                self._set(lb, wraplength=wls[i])
+        self._apply_lcenter(c, widths, wls)
         ls = self._linespace(c["font"])
         self.canvas.configure(height=self._height * (ls + 2 * PAD_Y + 1), yscrollincrement=ls + 2 * PAD_Y + 1)
         self.canvas.itemconfigure(self._win, width=max(avail, others + memo_min))
         self._fill_blank(ls)
         self._fit_canvas()
+
+    def _spaced(self, raw, font, space, avail, pad, wl):
+        """좌중간: 첫 줄은 가운데에 두고, 모든 줄을 첫 줄의 첫 글자 위치에서 시작하도록 앞에 공백을 넣는다.
+        (칸 밖으로 나가지 않도록 위치를 제한)"""
+        lines = raw.split("\n")
+        ms = [self._measure(font, ln) for ln in lines]
+        if wl:
+            ms = [min(m, wl) for m in ms]
+        off = max(pad, min((avail - ms[0]) // 2, avail - max(ms) - pad))
+        k = max(0, (off - pad) // space)
+        return "\n".join(" " * k + ln for ln in lines)
+
+    def _apply_lcenter(self, c, widths, wls):
+        pad = c["padx"]
+        space = max(1, self._measure(c["font"], " "))
+        hspace = max(1, self._measure(c["hfont"], " "))
+        sbw = max(12, self.vsb.winfo_reqwidth())
+        for i, col in enumerate(self.columns):
+            if c["align"][i] == "lcenter":
+                for row in self._rows:
+                    if i < len(row["labels"]):
+                        raw = row["values"][i] if i < len(row["values"]) else ""
+                        self._set(row["labels"][i], text=self._spaced(raw, c["font"], space, widths[i] - 1, pad, wls[i]))
+            if c["halign"][i] == "lcenter" and self._head_labels:
+                w = widths[i] + (sbw if i == len(self.columns) - 1 else 0) - 1
+                raw = c["names"][i] or self._text[col]
+                self._set(self._head_labels[i], text=self._spaced(raw, c["hfont"], hspace, w, pad, 0))
 
     def _fill_blank(self, ls):
         """기록이 적어도 설정한 표시 줄 수만큼 칸이 보이도록 빈 줄을 채운다 (칸을 새로 만들지 않고 재사용)"""
