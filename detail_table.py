@@ -52,8 +52,11 @@ class DetailTable(tk.Frame):
         self._job = None
         self._rows_dirty = True
         self._head_labels = []
-        self._blank = []            # 기록이 없는 빈 줄 (표시 줄 수를 채우기 위한 칸)
-        self._blank_key = None
+        self._samples = {}          # 칸별 가로 크기 기준 글자 {열: (글자, ...)}
+        self._fixed = set()         # 기준 글자로만 가로 크기를 정하는 열 (내용이 길면 줄바꿈)
+        self._slots = []            # 재사용하는 줄(칸 묶음). 기록 줄과 빈 줄이 같은 칸을 번갈아 쓴다 (깜박임 방지)
+        self._slot_iid = []
+        self._row_min = {}
         self._busy = False
         self._again = False
         self._colors = {}
@@ -65,6 +68,9 @@ class DetailTable(tk.Frame):
         self.vsb = ttk.Scrollbar(self.mid, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self._on_scroll)
         self.canvas.pack(side="left", fill="both", expand=True)
+        # 스크롤바가 없을 때도 같은 폭의 빈 칸을 두어, 표의 전체 폭이 달라져 달력이 움직이는 일을 막는다
+        self._sbspace = tk.Frame(self.mid, bd=0, width=max(12, self.vsb.winfo_reqwidth()), height=1)
+        self._sbspace.pack(side="right", fill="y")
         self.body = tk.Frame(self.canvas, bd=0)
         self._win = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
         self.body.bind("<Configure>", lambda e: self._fit_canvas())
@@ -83,6 +89,19 @@ class DetailTable(tk.Frame):
             self._text[col] = text
             self._rows_dirty = True
             self._schedule()
+
+    def set_samples(self, col, samples, fixed=False):
+        """열의 가로 크기를 정하는 기준 글자들. fixed=True면 그 글자 폭으로 고정(긴 내용은 줄바꿈),
+        fixed=False면 기준 글자와 지금 보이는 기록 중 가장 긴 것에 맞춤"""
+        key = tuple(sorted({str(s) for s in samples}))
+        if self._samples.get(col) == key and (col in self._fixed) == bool(fixed):
+            return
+        self._samples[col] = key
+        if fixed:
+            self._fixed.add(col)
+        else:
+            self._fixed.discard(col)
+        self._schedule()
 
     def column(self, col, option=None, width=None, anchor=None, **kw):
         if option == "width":
@@ -117,6 +136,7 @@ class DetailTable(tk.Frame):
                 if iid in self._sel:
                     self._sel.remove(iid)
         self._rows_dirty = True
+        self.canvas.yview_moveto(0)
         self._schedule()
 
     def get_children(self, item=""):
@@ -167,10 +187,12 @@ class DetailTable(tk.Frame):
         return self._pressed
 
     # ----- 선택/입력 -----
-    def _bind_label(self, lbl, iid):
-        lbl.bindtags((str(lbl), str(self)) + lbl.bindtags()[1:])
-        lbl.bind("<Button-1>", lambda e, i=iid: self._on_click(i, e))
-        lbl.bind("<MouseWheel>", self._on_wheel, add="+")
+    def _on_slot_click(self, k, e):
+        iid = self._slot_iid[k] if k < len(self._slot_iid) else None
+        if iid and iid in self._by_id:
+            self._on_click(iid, e)
+        else:
+            self._blank_click(e)
 
     def _on_click(self, iid, e):
         self._pressed = iid
@@ -308,30 +330,51 @@ class DetailTable(tk.Frame):
     def _linespace(self, font):
         return int(self.tk.call("font", "metrics", font, "-linespace"))
 
+    @staticmethod
+    def _set(lb, **opts):
+        """바뀐 항목만 설정 (같은 값이면 다시 그리지 않아 깜박이지 않음)"""
+        last = lb._last
+        ch = {k: v for k, v in opts.items() if last.get(k) != v}
+        if ch:
+            lb.configure(**ch)
+            last.update(ch)
+
+    def _mk_label(self, parent, row, col):
+        lb = tk.Label(parent, bd=0, padx=PAD_X, pady=PAD_Y, anchor="center", justify="center")
+        lb._last = {}
+        lb.grid(row=row, column=col, sticky="nsew", padx=(0, 1), pady=(0, 1))
+        return lb
+
+    def _slot(self, r):
+        while len(self._slots) <= r:
+            k = len(self._slots)
+            lbs = [self._mk_label(self.body, k, i) for i in range(len(self.columns))]
+            for lb in lbs:
+                lb.bindtags((str(lb), str(self)) + lb.bindtags()[1:])
+                lb.bind("<Button-1>", lambda e, k=k: self._on_slot_click(k, e))
+                lb.bind("<MouseWheel>", self._on_wheel, add="+")
+            self._slots.append(lbs)
+            self._slot_iid.append(None)
+        return self._slots[r]
+
     def _rebuild(self):
         c = self._colors
-        for w in self.head.winfo_children() + self.body.winfo_children():
-            w.destroy()
-        self._blank = []
-        self._blank_key = None
-        self._head_labels = []
         n = len(self.columns)
+        if not self._head_labels:
+            self._head_labels = [self._mk_label(self.head, 0, i) for i in range(n)]
         for i, col in enumerate(self.columns):
-            lb = tk.Label(self.head, text=self._text[col], font=c["hfont"], bg=c["hbg"], fg=c["hfg"],
-                          bd=0, padx=PAD_X, pady=PAD_Y, anchor="center")
-            lb.grid(row=0, column=i, sticky="nsew", padx=(0, 1), pady=(0, 1))
-            self._head_labels.append(lb)
+            self._set(self._head_labels[i], text=self._text[col], font=c["hfont"], bg=c["hbg"], fg=c["hfg"])
         for r, row in enumerate(self._rows):
-            row["labels"] = []
-            for i in range(n):
-                lb = tk.Label(self.body, text=row["values"][i] if i < len(row["values"]) else "",
-                              font=c["font"], bg=c["bg"], fg=c["fg"], bd=0, padx=PAD_X, pady=PAD_Y,
-                              anchor="center", justify="center")
-                lb.grid(row=r, column=i, sticky="nsew", padx=(0, 1), pady=(0, 1))
-                self._bind_label(lb, row["iid"])
-                row["labels"].append(lb)
-        self.canvas.yview_moveto(0)
+            lbs = self._slot(r)
+            row["labels"] = lbs
+            self._slot_iid[r] = row["iid"]
+            for i, lb in enumerate(lbs):
+                self._set(lb, text=row["values"][i] if i < len(row["values"]) else "",
+                          font=c["font"], bg=c["bg"], fg=c["fg"])
+                if not lb.winfo_manager():
+                    lb.grid()
         self.head.configure(bg=c["line"])
+        self._sbspace.configure(bg=c["bg"], width=max(12, self.vsb.winfo_reqwidth()))
         self.body.configure(bg=c["line"])
         self.canvas.configure(bg=c["line"])
 
@@ -342,10 +385,15 @@ class DetailTable(tk.Frame):
         nat = []
         for i, col in enumerate(cols[:-1]):
             w = self._measure(c["hfont"], self._text[col])
-            for row in self._rows:
-                for line in (row["values"][i] if i < len(row["values"]) else "").split("\n"):
+            for s in self._samples.get(col, ()):
+                for line in s.split("\n"):
                     w = max(w, self._measure(c["font"], line))
-            nat.append(max(self._minw[col], w + 2 * PAD_X + 2))
+            if col not in self._fixed:
+                for row in self._rows:
+                    for line in (row["values"][i] if i < len(row["values"]) else "").split("\n"):
+                        w = max(w, self._measure(c["font"], line))
+            floor = 0 if col in self._samples else self._minw[col]
+            nat.append(max(floor, w + 2 * PAD_X + 2))
         others = sum(nat)
         memo_min = self._minw[cols[last]]
         self.canvas.configure(width=others + memo_min)
@@ -355,13 +403,18 @@ class DetailTable(tk.Frame):
         memo_w = max(memo_min, avail - others)
         widths = nat + [memo_w]
         for i, w in enumerate(widths):
-            # 마지막(메모) 칸만 남는 폭을 차지하고, 나머지 칸은 내용에 맞는 고정 폭
             self.body.grid_columnconfigure(i, minsize=w, weight=1 if i == last else 0)
             self.head.grid_columnconfigure(i, minsize=memo_min if i == last else w,
                                            weight=1 if i == last else 0)
         for row in self._rows:
-            if row["labels"]:
-                row["labels"][last].configure(wraplength=max(20, memo_w - 2 * PAD_X - 2))
+            for i, lb in enumerate(row["labels"]):
+                if i == last:
+                    wl = max(20, memo_w - 2 * PAD_X - 2)
+                elif cols[i] in self._fixed:        # 가로가 고정된 열은 넘치는 내용을 줄바꿈
+                    wl = max(20, nat[i] - 2 * PAD_X - 2)
+                else:
+                    wl = 0
+                self._set(lb, wraplength=wl)
         ls = self._linespace(c["font"])
         self.canvas.configure(height=self._height * (ls + 2 * PAD_Y + 1), yscrollincrement=ls + 2 * PAD_Y + 1)
         self.canvas.itemconfigure(self._win, width=max(avail, others + memo_min))
@@ -369,38 +422,34 @@ class DetailTable(tk.Frame):
         self._fit_canvas()
 
     def _fill_blank(self, ls):
-        """기록이 적어도 설정한 표시 줄 수만큼 칸이 보이도록 빈 줄을 채운다"""
+        """기록이 적어도 설정한 표시 줄 수만큼 칸이 보이도록 빈 줄을 채운다 (칸을 새로 만들지 않고 재사용)"""
         c = self._colors
         unit = ls + 2 * PAD_Y + 1
         vis = self._height * unit
-        self.update_idletasks()
         used = sum(max(lb.winfo_reqheight() for lb in row["labels"]) + 1 for row in self._rows if row["labels"])
         n = max(0, (vis - used) // unit)
         rem = max(0, vis - used - n * unit) if n else 0
-        key = (n, rem, len(self._rows), self._sig)
-        if key == self._blank_key:
-            return
-        self._blank_key = key
         base = len(self._rows)
-        for lbs in self._blank:
+        mins = {}
+        for k in range(base, base + n):
+            lbs = self._slot(k)
+            self._slot_iid[k] = None
             for lb in lbs:
-                lb.destroy()
-        for k in range(len(self._blank)):
-            self.body.grid_rowconfigure(base + k, minsize=0)
-        self._blank = []
-        for k in range(n):
-            lbs = []
-            for i in range(len(self.columns)):
-                lb = tk.Label(self.body, text="", font=c["font"], bg=c["bg"], fg=c["fg"], bd=0,
-                              padx=PAD_X, pady=PAD_Y)
-                lb.grid(row=base + k, column=i, sticky="nsew", padx=(0, 1), pady=(0, 1))
-                lb.bind("<Button-1>", self._blank_click, add="+")
-                lb.bindtags((str(lb), str(self)) + lb.bindtags()[1:])
-                lb.bind("<MouseWheel>", self._on_wheel, add="+")
-                lbs.append(lb)
-            self._blank.append(lbs)
+                self._set(lb, text="", font=c["font"], bg=c["bg"], fg=c["fg"], wraplength=0)
+                if not lb.winfo_manager():
+                    lb.grid()
         if n and rem:
-            self.body.grid_rowconfigure(base + n - 1, minsize=unit + rem)
+            mins[base + n - 1] = unit + rem
+        for k in range(base + n, len(self._slots)):
+            self._slot_iid[k] = None
+            for lb in self._slots[k]:
+                if lb.winfo_manager():
+                    lb.grid_remove()
+        for k in range(len(self._slots)):
+            m = mins.get(k, 0)
+            if self._row_min.get(k, 0) != m:
+                self.body.grid_rowconfigure(k, minsize=m)
+                self._row_min[k] = m
 
     def _fit_canvas(self):
         try:
@@ -409,10 +458,12 @@ class DetailTable(tk.Frame):
             self.canvas.configure(scrollregion=(0, 0, w, h))
             need = h > int(float(self.canvas.cget("height")))
             if need and not self.vsb.winfo_ismapped():
+                self._sbspace.pack_forget()
                 self.vsb.pack(side="right", fill="y")
                 self._schedule()
             elif not need and self.vsb.winfo_ismapped():
                 self.vsb.pack_forget()
+                self._sbspace.pack(side="right", fill="y")
                 self.canvas.yview_moveto(0)
                 self._schedule()
         except tk.TclError:
@@ -426,6 +477,6 @@ class DetailTable(tk.Frame):
             on = row["iid"] in self._sel
             for lb in row["labels"]:
                 try:
-                    lb.configure(bg=c["selbg"] if on else c["bg"], fg=c["selfg"] if on else c["fg"])
+                    self._set(lb, bg=c["selbg"] if on else c["bg"], fg=c["selfg"] if on else c["fg"])
                 except tk.TclError:
                     pass

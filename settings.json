@@ -61,5 +61,13 @@
   "detail_rows": 7,
   "show_holidays": true,
   "duty_man_multi_size": 9,
-  "duty_man_multi_bold": false
+  "duty_man_multi_bold": false,
+  "duty_work_head_size": 9,
+  "duty_work_body_size": 9,
+  "duty_pin_head_size": 8,
+  "duty_pin_body_size": 8,
+  "duty_pout_head_size": 8,
+  "duty_pout_body_size": 8,
+  "duty_man_head_size": 8,
+  "duty_man_body_size": 8
 }

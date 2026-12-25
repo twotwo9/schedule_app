@@ -75,9 +75,32 @@ def detail_title(title, reason="", per_line=PER_LINE):
     return "\n".join(lines)
 
 
+TITLE_SAMPLE = "가나다, 가나다, 가나다"      # 제목 칸 가로 크기: 3명이 한 줄에 들어갈 폭
+
+
+def set_table_widths(app):
+    """연번/시간/사유는 기록 중 가장 긴 것, 제목은 3명 폭으로 가로 크기를 고정"""
+    try:
+        times, reasons = ["12/29~12/31"], []
+        for items in getattr(app.cal, "titles", {}).values():
+            for it in items:
+                if len(it) > 2 and it[2]:
+                    times.append(str(it[2]))
+                if len(it) > 1 and it[1]:
+                    reasons.append(str(it[1]))
+        t = app.tree
+        t.set_samples("no", ["00"])
+        t.set_samples("time", times)
+        t.set_samples("reason", reasons or [""])
+        t.set_samples("title", [TITLE_SAMPLE], fixed=True)
+    except Exception:
+        pass
+
+
 def fit_detail_rows(app):
     """상세 현황 목록의 줄 높이를 가장 줄이 많은 항목에 맞춘다 (모두 한 줄이면 원래 높이)"""
     if getattr(app.tree, "is_detail_table", False):      # 새 상세 현황 표는 행마다 높이가 자동으로 정해짐
+        set_table_widths(app)
         return
     try:
         lines = 1
