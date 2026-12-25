@@ -164,6 +164,8 @@ def _portion(ev, reason, rule, mode, multi):
         return 1.0, {"AM", "PM"}, "종일"
     if isinstance(rule, tuple):
         s_t, e_t = rule
+        if e_t <= s_t:
+            e_t = "24:00"      # 야간 종료(다음날 종료)는 당일 끝까지로 계산
     elif has_t:
         s_t, e_t = start, end_t or WORK_END
     else:

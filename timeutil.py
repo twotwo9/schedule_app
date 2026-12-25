@@ -33,8 +33,9 @@ def check_end(event_dt, end, has_time):
         return ""
     if not has_time:
         raise ValueError
-    if dt.datetime.strptime(end, "%H:%M").time() < event_dt.time():
-        raise ValueError
+    t_end = dt.datetime.strptime(end, "%H:%M").time()
+    if t_end < event_dt.time() and not (event_dt.hour >= 12 and t_end.hour < 12):
+        raise ValueError        # 오후 시작 ~ 오전 종료(야간근무)만 다음날 종료로 허용
     return end
 
 

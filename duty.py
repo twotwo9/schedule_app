@@ -89,6 +89,8 @@ def compute_duty_state(today, roster, overrides, events, rules, status_times=Non
             else:
                 rule = (WORK_START, WORK_END) if reason != "조퇴" else ("12:00", WORK_END)
         s_t, e_t = rule
+        if e_t <= s_t:
+            e_t = "24:00"      # 야간 종료(다음날 종료)는 당일 끝까지로 계산
         if s_t <= WORK_START and e_t >= WORK_END:
             kind, label = "full", reason
         elif s_t <= WORK_START:

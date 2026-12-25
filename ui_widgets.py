@@ -42,6 +42,8 @@ def make_time_row(parent, row, v_start, v_end):
     ttk.Label(fr, text="~").pack(side="left", padx=10)
     b = ttk.Combobox(fr, textvariable=v_end, values=TIME_VALUES, width=9, height=12)
     b.pack(side="left")
+    ttk.Button(fr, text="시간 지우기", width=10,
+               command=lambda: (v_start.set(""), v_end.set(""))).pack(side="left", padx=(10, 0))
     setup_time_combo(a, v_start)
     setup_time_combo(b, v_end)
     return a, b

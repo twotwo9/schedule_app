@@ -87,8 +87,8 @@ DEFAULT_ROSTER = ["이여행", "고윤철", "박동열", "박행철", "손창오
 
 
 def load_roster():
-    return load_list(ROSTER_PATH, DEFAULT_ROSTER,
-                      "# 재적 인원 명단 - 한 줄에 한 명씩 입력 (메모장으로 수정)")
+    from roster_groups import load_roster_names     # 이름, 구분, 시간 형식 지원
+    return load_roster_names(ROSTER_PATH, DEFAULT_ROSTER)
 
 
 TITLES_PATH = os.path.join(BASE_DIR, "title_presets.txt")
@@ -96,9 +96,10 @@ DEFAULT_TITLES = ["조합총회", "지회총회"]
 
 
 def load_titles():
-    return [""] + load_list(
+    from group_pick import title_names      # '제목, 근무' 형식 지원
+    return [""] + title_names(_load_list(
         TITLES_PATH, DEFAULT_TITLES,
-        "# 제목 풀다운 목록 - 한 줄에 하나씩 입력 (저장 후 풀다운을 다시 열면 반영)")
+        "# 제목 풀다운 목록 - 한 줄에 하나씩 입력 ('제목, 근무'로 적으면 선택 시 인원 선택창이 열림)"))
 
 
 def load_settings():

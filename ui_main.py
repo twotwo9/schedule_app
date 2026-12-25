@@ -6,6 +6,8 @@ import json
 import sqlite3
 import datetime as dt
 import tkinter as tk
+from detail_table import DetailTable
+import group_pick
 from appicon import apply_icon
 import tkinter.font as tkfont
 from tkinter import ttk, messagebox, colorchooser
@@ -145,8 +147,8 @@ DEFAULT_ROSTER = ["이여행", "고윤철", "박동열", "박행철", "손창오
 
 
 def load_roster():
-    return _load_list(ROSTER_PATH, DEFAULT_ROSTER,
-                      "# 재적 인원 명단 - 한 줄에 한 명씩 입력 (메모장으로 수정)")
+    from roster_groups import load_roster_names     # 이름, 구분, 시간 형식 지원
+    return load_roster_names(ROSTER_PATH, DEFAULT_ROSTER)
 
 
 TITLES_PATH = os.path.join(BASE_DIR, "title_presets.txt")
@@ -154,9 +156,10 @@ DEFAULT_TITLES = ["조합총회", "지회총회"]
 
 
 def load_titles():
-    return [""] + _load_list(
+    from group_pick import title_names      # '제목, 근무' 형식 지원
+    return [""] + title_names(_load_list(
         TITLES_PATH, DEFAULT_TITLES,
-        "# 제목 풀다운 목록 - 한 줄에 하나씩 입력 (저장 후 풀다운을 다시 열면 반영)")
+        "# 제목 풀다운 목록 - 한 줄에 하나씩 입력 ('제목, 근무'로 적으면 선택 시 인원 선택창이 열림)"))
 
 
 def normalize_time(text):
@@ -189,8 +192,9 @@ def check_end(event_dt, end, has_time):
         return ""
     if not has_time:
         raise ValueError
-    if dt.datetime.strptime(end, "%H:%M").time() < event_dt.time():
-        raise ValueError
+    t_end = dt.datetime.strptime(end, "%H:%M").time()
+    if t_end < event_dt.time() and not (event_dt.hour >= 12 and t_end.hour < 12):
+        raise ValueError        # 오후 시작 ~ 오전 종료(야간근무)만 다음날 종료로 허용
     return end
 
 
@@ -233,6 +237,8 @@ def make_time_row(parent, row, v_start, v_end):
     ttk.Label(fr, text="~").pack(side="left", padx=10)
     b = ttk.Combobox(fr, textvariable=v_end, values=TIME_VALUES, width=9, height=12)
     b.pack(side="left")
+    ttk.Button(fr, text="시간 지우기", width=10,
+               command=lambda: (v_start.set(""), v_end.set(""))).pack(side="left", padx=(10, 0))
     setup_time_combo(a, v_start)
     setup_time_combo(b, v_end)
     return a, b
@@ -1281,8 +1287,7 @@ class App(tk.Tk):
         cols = ("no", "time", "title", "reason", "memo")
         detail = self.detail_box = ttk.LabelFrame(right, text="상세 현황")
         detail.pack(fill="x")
-        self.tree = ttk.Treeview(detail, columns=cols, show="headings", height=10,
-                                 selectmode="extended")
+        self.tree = DetailTable(detail, columns=cols, height=10, selectmode="extended")
         for col, text, w in (("no", "연번", 40), ("time", "시간", 95),
                              ("title", "제목", 100), ("reason", "사유", 75),
                              ("memo", "메모", 130)):
@@ -1323,6 +1328,7 @@ class App(tk.Tk):
             form, textvariable=self.var_title, values=load_titles(), width=26, height=10,
             postcommand=lambda: e_title.configure(values=load_titles()))
         e_title.grid(row=0, column=1, padx=4, pady=2, sticky="ew")
+        group_pick.bind_title_picker(e_title, self.var_title, self, load_roster, self.var_reason)
         ttk.Label(form, text="사유").grid(row=0, column=2, sticky="w", padx=4, pady=2)
         self.cb_reason = ttk.Combobox(
             form, textvariable=self.var_reason, values=load_reasons(), width=9, height=10,
@@ -2284,7 +2290,7 @@ class App(tk.Tk):
             else:
                 tag = "has_sat" if wd == 5 else "has_sun" if wd == 6 else "has"
             marks[d] = tag
-            titles.setdefault(d, []).append((r["title"], r["reason"] or "", time_text(
+            titles.setdefault(d, []).append((group_pick.cal_title(r["title"]), r["reason"] or "", time_text(
                 r["event_dt"], r["alert"], r["end_time"])))
             self.cal.calevent_create(d, r["title"], tag)
         marks[today] = "today"
@@ -2310,7 +2316,8 @@ class App(tk.Tk):
         self.tree.delete(*self.tree.get_children())
         for n, r in enumerate(events_covering(self.cal.get_date()), 1):
             self.tree.insert("", "end", iid=str(r["id"]), values=(
-                n, self.time_label(r), r["title"], r["reason"] or "", r["memo"] or ""))
+                n, self.time_label(r), group_pick.detail_title(r["title"], r["reason"] or ""), r["reason"] or "", r["memo"] or ""))
+        group_pick.fit_detail_rows(self)
         self.after_idle(self.update_tree_lines)
         self.after_idle(self.update_duty)
 
@@ -2437,11 +2444,15 @@ class App(tk.Tk):
         pm_t = {}
         multi = {}
         rules = dict(load_reason_rules())
+        from group_pick import is_work_reason
+        load_titles()                      # 근무 항목 목록 갱신
         for r in events_covering(today):
             reason = (r["reason"] or "").strip()
             if not reason:
                 continue
             rule = rules.get(reason)
+            if is_work_reason(reason):        # 야간근무 등: 근무이므로 부재로 계산하지 않음
+                continue
             if rule == "x":                 # 휴가 아님(휴일근무, 야간근무 등)
                 continue
             if rule is None:                # 시간 미지정(조퇴 등): 등록한 일정의 시간 사용
@@ -2451,6 +2462,8 @@ class App(tk.Tk):
                 else:
                     rule = (WORK_START, WORK_END) if reason != "조퇴" else ("12:00", WORK_END)
             s_t, e_t = rule
+            if e_t <= s_t:
+                e_t = "24:00"      # 야간 종료(다음날 종료)는 당일 끝까지로 계산
             if s_t <= WORK_START and e_t >= WORK_END:
                 kind, label = "full", reason
             elif s_t <= WORK_START:
@@ -2475,6 +2488,8 @@ class App(tk.Tk):
                         leave.setdefault(name, []).append(reason)
                         if kind == "am":    # 오전 부재, 오후 출근
                             pm_in[name] = label
+        from roster_groups import apply_group_absence
+        apply_group_absence(events_covering(today), leave, pm_in, pm_out, pm_t)      # 지회총회/조합총회 일괄 부재
         leave = {n: "/".join(v) for n, v in leave.items()}
         other = {}
         for name, st in ov.items():
@@ -2841,34 +2856,9 @@ class App(tk.Tk):
             pass
 
     def update_tree_lines(self):
-        """일정 목록 항목(연번/시간/제목/메모) 사이에 흐릿한 세로 구분선 표시"""
+        """상세 현황 표를 현재 테마/글꼴에 맞게 다시 그림 (구분선은 표가 직접 그림)"""
         try:
-            r1, g1, b1 = self.winfo_rgb(T["panel"])
-            r2, g2, b2 = self.winfo_rgb(T["fg"])
-            k = 0.18
-            color = "#%02x%02x%02x" % tuple(
-                int((a + (b - a) * k) / 257) for a, b in ((r1, r2), (g1, g2), (b1, b2)))
-            x = 0
-            for ln, col in zip(self.tree_lines, self.tree["columns"][:-1]):
-                x += int(self.tree.column(col, "width"))
-                ln.configure(bg=color)
-                ln.place(x=x - 1, y=0, relheight=1, width=1)
-                ln.lift()
-            ys = []
-            for it in self.tree.get_children():
-                bb = self.tree.bbox(it)
-                if bb:
-                    ys.append(bb[1] + bb[3] - 1)
-            while len(self.tree_hlines) < len(ys):
-                self.tree_hlines.append(
-                    tk.Frame(self.tree, height=1, bd=0, highlightthickness=0))
-            for i, ln in enumerate(self.tree_hlines):
-                if i < len(ys):
-                    ln.configure(bg=color)
-                    ln.place(x=0, y=ys[i], relwidth=1, height=1)
-                    ln.lift()
-                else:
-                    ln.place_forget()
+            self.tree.restyle()
         except Exception:
             pass
 
@@ -2971,14 +2961,10 @@ class App(tk.Tk):
             return messagebox.showwarning(
                 "입력 오류", "종료일은 시작 날짜와 같거나 이후의 날짜로 입력하세요. (예: 12/29)")
         if end_date:
-            if not self.var_reason.get().strip():
-                return messagebox.showwarning("입력 오류", "여러 날 일정은 사유를 입력하세요.")
             start = ""
             self.var_time.set("")
             self.var_end.set("")
         has_time = bool(start)
-        if not has_time and not self.var_reason.get().strip():
-            return messagebox.showwarning("입력 오류", "사유가 없으면 시간을 입력하세요.")
         try:
             event_dt = dt.datetime.strptime(
                 f"{base_date} {start or '00:00'}", FMT)
@@ -3087,6 +3073,7 @@ class App(tk.Tk):
             f, textvariable=v_title, values=load_titles(), width=18, height=10,
             postcommand=lambda: e_title.configure(values=load_titles()))
         e_title.grid(row=0, column=1, sticky="ew", padx=4, pady=2)
+        group_pick.bind_title_picker(e_title, v_title, win, load_roster, v_reason)
         ttk.Label(f, text="사유").grid(row=0, column=2, sticky="w", padx=4, pady=2)
         c_reason = ttk.Combobox(
             f, textvariable=v_reason, values=load_reasons(), width=9, height=10,
@@ -3117,10 +3104,6 @@ class App(tk.Tk):
                 v_time.set(start)
             except ValueError:
                 start = "?"
-            if not start and not v_reason.get().strip():
-                messagebox.showwarning("입력 오류", "사유가 없으면 시간을 입력하세요.",
-                                       parent=win)
-                return
             try:
                 end_date = parse_end_date(date_str, v_enddate.get())
             except ValueError:
@@ -3130,10 +3113,6 @@ class App(tk.Tk):
                     parent=win)
                 return
             if end_date:
-                if not v_reason.get().strip():
-                    messagebox.showwarning("입력 오류", "여러 날 일정은 사유를 입력하세요.",
-                                           parent=win)
-                    return
                 start = ""
                 v_time.set("")
                 v_end.set("")

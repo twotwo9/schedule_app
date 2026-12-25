@@ -74,10 +74,6 @@ class QuickAddMixin:
                 v_time.set(start)
             except ValueError:
                 start = "?"
-            if not start and not v_reason.get().strip():
-                messagebox.showwarning("입력 오류", "사유가 없으면 시간을 입력하세요.",
-                                       parent=win)
-                return
             try:
                 end_date = parse_end_date(date_str, v_enddate.get())
             except ValueError:
@@ -87,10 +83,6 @@ class QuickAddMixin:
                     parent=win)
                 return
             if end_date:
-                if not v_reason.get().strip():
-                    messagebox.showwarning("입력 오류", "여러 날 일정은 사유를 입력하세요.",
-                                           parent=win)
-                    return
                 start = ""
                 v_time.set("")
                 v_end.set("")
