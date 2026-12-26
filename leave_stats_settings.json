@@ -6,6 +6,30 @@
   "mode_leave": "일수",
   "mode_work": "함께",
   "mode_quota": "사용/잔여",
-  "tab": 3,
-  "geometry": "1240x600+64+51"
+  "tab": 0,
+  "geometry": "1240x600+408+141",
+  "table": {
+    "v_show": true,
+    "v_width": 1,
+    "v_color": "",
+    "h_show": true,
+    "h_width": 1,
+    "h_color": "",
+    "stripe": true,
+    "stripe_color": "",
+    "row_h": 20,
+    "font_size": 9,
+    "font_bold": false,
+    "text_color": "#cfcfcf",
+    "cell_bg": "",
+    "sel_bg": "",
+    "sel_fg": "",
+    "head_bg": "",
+    "head_fg": "",
+    "head_size": 0,
+    "head_bold": false,
+    "align_first": "auto",
+    "align_rest": "auto"
+  },
+  "table_preset": "사용자 지정"
 }

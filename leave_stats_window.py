@@ -22,6 +22,8 @@ try:
 except ImportError:
     win_titlebar = None
 
+from table_design import DESIGN, build_table_tab
+
 _GEO = re.compile(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$")
 
 
@@ -84,36 +86,80 @@ def _make_tree(parent, cols, first_w, col_w):
         tree.column(c, width=first_w if c == cols[0] else col_w, minwidth=50, anchor="center", stretch=False)
     vsb = ttk.Scrollbar(box, orient="vertical", command=tree.yview)
     hsb = ttk.Scrollbar(box, orient="horizontal", command=tree.xview)
-    lines = []
+    vlines, hlines, pending = [], [], [False]
+
+    def place_lines(pool, positions, make_kw):
+        for i, fr in enumerate(pool):
+            if i < len(positions):
+                fr.configure(bg=make_kw["color"])
+                fr.place(**make_kw["fn"](positions[i]))
+            else:
+                fr.place_forget()
 
     def update_lines(*_):
+        pending[0] = False
         try:
-            widths = [int(tree.column(c, "width")) for c in cols]
-            xs = _line_xs(widths, tree.xview()[0], tree.winfo_width())
-            color = _faint_color(tree)
-            while len(lines) < len(xs):
-                lines.append(tk.Frame(tree, width=1, bd=0, highlightthickness=0))
-            for i, fr in enumerate(lines):
-                if i < len(xs):
-                    fr.configure(bg=color)
-                    fr.place(x=xs[i] - 1, y=0, width=1, relheight=1)
-                else:
-                    fr.place_forget()
+            o = DESIGN.o
+            xs, ys = [], []
+            if o["v_show"]:
+                widths = [int(tree.column(c, "width")) for c in cols]
+                xs = _line_xs(widths, tree.xview()[0], tree.winfo_width())
+            if o["h_show"]:
+                for iid in tree.get_children(""):
+                    bb = tree.bbox(iid)
+                    if bb:
+                        ys.append(bb[1] + bb[3] - int(o["h_width"]))
+            while len(vlines) < len(xs):
+                vlines.append(tk.Frame(tree, bd=0, highlightthickness=0))
+            while len(hlines) < len(ys):
+                hlines.append(tk.Frame(tree, bd=0, highlightthickness=0))
+            vw, hw = int(o["v_width"]), int(o["h_width"])
+            place_lines(vlines, xs, {"color": DESIGN.line_color(tree, "v"),
+                                     "fn": lambda x: dict(x=x - vw, y=0, width=vw, relheight=1)})
+            place_lines(hlines, ys, {"color": DESIGN.line_color(tree, "h"),
+                                     "fn": lambda y: dict(x=0, y=y, relwidth=1, height=hw)})
         except tk.TclError:
             pass
 
+    def schedule():
+        if not pending[0]:
+            pending[0] = True
+            tree.after_idle(update_lines)
+
     def on_xscroll(first, last):
         hsb.set(first, last)
-        update_lines()
+        schedule()
 
-    tree.configure(yscrollcommand=vsb.set, xscrollcommand=on_xscroll)
-    tree.bind("<Configure>", lambda e: tree.after_idle(update_lines))
+    def on_yscroll(first, last):
+        vsb.set(first, last)
+        schedule()
+
+    orig_insert, orig_delete = tree.insert, tree.delete
+
+    def insert(parent, index, **kw):
+        if DESIGN.o["stripe"] and len(tree.get_children(parent)) % 2 == 1:
+            tags = kw.get("tags") or ()
+            kw["tags"] = ((tags,) if isinstance(tags, str) else tuple(tags)) + ("stripe",)
+        iid = orig_insert(parent, index, **kw)
+        schedule()
+        return iid
+
+    def delete(*items):
+        orig_delete(*items)
+        schedule()
+    tree.insert, tree.delete = insert, delete
+    tree._update_lines = update_lines
+
+    tree.configure(yscrollcommand=on_yscroll, xscrollcommand=on_xscroll)
+    tree.bind("<Configure>", lambda e: schedule())
+    tree.bind("<ButtonRelease-1>", lambda e: schedule(), add="+")
     tree.grid(row=0, column=0, sticky="nsew")
     vsb.grid(row=0, column=1, sticky="ns")
     hsb.grid(row=1, column=0, sticky="ew")
     box.rowconfigure(0, weight=1)
     box.columnconfigure(0, weight=1)
-    tree.after_idle(update_lines)
+    DESIGN.register(tree, cols)
+    schedule()
     return tree
 
 
@@ -526,17 +572,26 @@ def _build(win, holiday_fn, db_path):
         except OSError:
             pass
 
+    DESIGN.load(cfg.get("table"), cfg.get("table_preset"))
+
+    def save_design():
+        cfg["table"] = dict(DESIGN.o)
+        cfg["table_preset"] = DESIGN.preset
+        save_cfg()
+    DESIGN.save = save_design
+
     def apply_ready_style():
-        """조퇴 정산 탭에서 차감 가능한 줄의 색상/굵기/크기 적용"""
-        base = tkfont.nametofont("TkDefaultFont")
-        ready_font.configure(size=cfg.get("ready_size") or base.cget("size"),
+        """조퇴 정산 탭에서 차감 가능한 줄의 색상/굵기/크기 적용 + 표 디자인(행 높이 등) 다시 적용"""
+        ready_font.configure(size=cfg.get("ready_size") or DESIGN.body_size(),
                              weight="bold" if cfg.get("ready_bold", True) else "normal")
+        bold.configure(size=DESIGN.body_size())
         etree.tag_configure("ready", font=ready_font, foreground=cfg.get("ready_color") or "")
         try:
-            lh = max(base.metrics("linespace"), ready_font.metrics("linespace"))
-            ttk.Style(win).configure("Stats.Treeview", rowheight=lh + 6)
+            DESIGN.ready_lh = ready_font.metrics("linespace")
+            DESIGN.apply(win)
         except tk.TclError:
             pass
+    DESIGN.on_change = apply_ready_style
 
     def open_settings():
         old = getattr(win, "_stats_cfg_win", None)
@@ -551,8 +606,17 @@ def _build(win, holiday_fn, db_path):
         win._stats_cfg_win = dlg
         dlg.title("설정")
         dlg.transient(win)
-        body = ttk.Frame(dlg, padding=12)
-        body.pack(fill="both", expand=True)
+        try:
+            dlg.geometry(f"600x{min(720, win.winfo_screenheight() - 120)}")
+        except tk.TclError:
+            pass
+        tabs = ttk.Notebook(dlg)
+        tabs.pack(fill="both", expand=True, padx=8, pady=(8, 0))
+        body = ttk.Frame(tabs, padding=12)
+        tabs.add(body, text="기본")
+        tab_table = ttk.Frame(tabs)
+        tabs.add(tab_table, text="표 설정")
+        build_table_tab(tab_table, dlg, DESIGN, _make_tree, bold)
         box1 = ttk.LabelFrame(body, text="휴가총괄", padding=8)
         box1.pack(fill="x")
         ttk.Label(box1, foreground="gray", wraplength=360, justify="left",
@@ -618,7 +682,7 @@ def _build(win, holiday_fn, db_path):
         ttk.Button(row, text="기본", command=reset).pack(side="left", padx=(4, 0))
         preview.pack(fill="x", pady=(8, 0))
         refresh_preview()
-        ttk.Button(body, text="닫기", command=dlg.destroy).pack(anchor="e", pady=(10, 0))
+        ttk.Button(dlg, text="닫기", command=dlg.destroy).pack(anchor="e", padx=12, pady=8)
 
     geo = _safe_geometry(win, cfg.get("geometry"))
     if geo:
@@ -759,6 +823,7 @@ def _build(win, holiday_fn, db_path):
     nb.bind("<<NotebookTabChanged>>", remember)
     win.bind("<Configure>", on_configure, add="+")
     win.protocol("WM_DELETE_WINDOW", on_close)
+    win.bind("<FocusIn>", lambda e: DESIGN.refresh_if_needed(win) if e.widget is win else None, add="+")
     refresh()
 
 
