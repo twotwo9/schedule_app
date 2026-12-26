@@ -26,6 +26,7 @@
 import csv
 import datetime as dt
 import glob
+import json
 import importlib
 import os
 import re
@@ -44,7 +45,18 @@ WORK_ITEMS = ["휴일근무", "야간근무", "수방근무", "제설근무", "�
 MATCH_TITLE_TOO = True
 LUNCH = (12 * 60, 13 * 60)                       # 점심시간 12:00~13:00
 NO_LUNCH_DEDUCT = ("수방근무", "제설근무")          # 이 항목은 점심시간도 근무시간으로 계산, 그 외 항목은 점심시간 제외
-WEIGHT = {"오전반가": 0.5, "오후반가": 0.5, "조퇴": 0.0}   # 적혀 있지 않은 항목은 하루 = 1일
+
+# ---- 조퇴 시간 누적 -> 휴가 차감 ----
+WORK_END = "18:00"                  # 퇴근 시각 (조퇴 시간 = 조퇴 시각 ~ 퇴근 시각, 점심시간 제외)
+DEFAULT_EARLY_START = "12:00"       # 조퇴 일정에 시간이 없을 때 앱이 쓰는 기본 조퇴 시각
+HOURS_PER_DAY = 8                   # 하루 = 8시간 (반가 = 4시간)
+EARLY_ITEM = "조퇴"
+HALF_ITEMS = ("오전반가", "오후반가")   # 반가 1회 = HALF_DAY_HOURS 시간
+HALF_DAY_HOURS = 4
+EARLY_ITEMS = (EARLY_ITEM,) + HALF_ITEMS  # 시간으로 누적해서 8시간마다 휴가 1일 차감
+DEDUCT_ORDER = ["수방휴가", "제설휴가", "특별휴가", "생일휴가", "돌봄휴가", "포상휴가", "헌혈휴가"]
+LAST_ITEM = "연차휴가"              # 위 항목에 잔여가 없을 때만 차감
+WEIGHT = {"오전반가": 0.0, "오후반가": 0.0, "조퇴": 0.0}   # 조퇴/반가는 일수가 아니라 시간으로 모아 정산(아래 EARLY_ITEMS). 그 외 항목은 하루 = 1일
 
 
 def _load_holiday_func():
@@ -101,13 +113,15 @@ def _fmt(v):
     return str(int(v)) if float(v).is_integer() else f"{v:g}"
 
 
-def write_csv(path, table, number=True):
+def write_csv(path, table, override=None):
+    """override: {(이름 또는 '합계', 항목): 표시 문자열} - 조퇴를 H로 표시할 때 사용"""
+    ov = override or {}
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(["이름"] + REASONS + ["합계"])
         for n in ROSTER:
-            w.writerow([n] + [_fmt(table[n][r]) for r in REASONS] + [_fmt(sum(table[n].values()))])
-        w.writerow(["합계"] + [_fmt(sum(table[n][r] for n in ROSTER)) for r in REASONS]
+            w.writerow([n] + [ov.get((n, r), _fmt(table[n][r])) for r in REASONS] + [_fmt(sum(table[n].values()))])
+        w.writerow(["합계"] + [ov.get(("합계", r), _fmt(sum(table[n][r] for n in ROSTER))) for r in REASONS]
                    + [_fmt(sum(sum(table[n].values()) for n in ROSTER))])
 
 
@@ -192,6 +206,200 @@ def write_work_csv(path, cnt, mins):
             row += [sum(cnt[n][it] for n in ROSTER), fmt_minutes(sum(mins[n][it] for n in ROSTER))]
         w.writerow(row + [sum(sum(cnt[n].values()) for n in ROSTER),
                           fmt_minutes(sum(sum(mins[n].values()) for n in ROSTER))])
+
+
+# ================= 조퇴 시간 누적 / 차감 =================
+def fmt_hours(m):
+    h = f"{m / 60:.2f}".rstrip("0").rstrip(".")
+    return f"{h}H"
+
+
+def _early_minutes(start_hm, end_hm):
+    sh, sm = (int(x) for x in start_hm.split(":"))
+    eh, em = (int(x) for x in end_hm.split(":"))
+    s, e = sh * 60 + sm, eh * 60 + em
+    if e <= s:
+        return 0
+    return max(0, (e - s) - max(0, min(e, LUNCH[1]) - max(s, LUNCH[0])))
+
+
+def compute_early(period_start, period_end, db_path=DB_PATH):
+    """조퇴 시간 + 반가(1회 4시간): -> ({이름: 총 분}, 상세 [(이름, 날짜, 항목, 시간, 분)])"""
+    mins = {n: 0 for n in ROSTER}
+    detail = []
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    marks = ",".join("?" * len(EARLY_ITEMS))
+    rows = conn.execute(
+        "SELECT title, event_dt, end_time, alert, TRIM(reason) AS reason FROM events "
+        f"WHERE substr(event_dt,1,10) BETWEEN ? AND ? AND TRIM(reason) IN ({marks}) ORDER BY event_dt",
+        (period_start.isoformat(), period_end.isoformat(), *EARLY_ITEMS)).fetchall()
+    conn.close()
+    for r in rows:
+        if r["reason"] in HALF_ITEMS:
+            m, text = HALF_DAY_HOURS * 60, f"{HALF_DAY_HOURS}시간"
+        else:
+            start = r["event_dt"][11:16]
+            if not (bool(r["alert"]) or start != "00:00"):
+                start = DEFAULT_EARLY_START
+            end = (r["end_time"] or "").strip() or WORK_END
+            m, text = _early_minutes(start, end), f"{start}~{end}"
+        for n in ROSTER:
+            if n in (r["title"] or ""):
+                mins[n] += m
+                detail.append((n, r["event_dt"][:10], r["reason"], text, m))
+    return mins, detail
+
+
+def early_by_item(detail):
+    """상세 -> {(이름, 항목): 분}"""
+    out = {}
+    for n, _d, item, _t, m in detail:
+        out[(n, item)] = out.get((n, item), 0) + m
+    return out
+
+
+def _data_dir(db_path):
+    return os.path.dirname(os.path.abspath(db_path))
+
+
+def load_quota(db_path=DB_PATH):
+    """leave_quota.txt (이름, 항목, 연간 부여 일수) -> {(이름, 항목): 일수}"""
+    out = {}
+    try:
+        with open(os.path.join(_data_dir(db_path), "leave_quota.txt"), encoding="utf-8-sig") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                p = [x.strip() for x in line.split(",")]
+                if len(p) >= 3:
+                    try:
+                        out[(p[0], p[1])] = float(p[2])
+                    except ValueError:
+                        pass
+    except OSError:
+        pass
+    return out
+
+
+def load_staff(db_path=DB_PATH):
+    """staff_info.txt (이름, 입사일, 자녀수, 생일월) -> {이름: (입사일, 자녀수, 생일월)}"""
+    out = {}
+    try:
+        with open(os.path.join(_data_dir(db_path), "staff_info.txt"), encoding="utf-8-sig") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                p = [x.strip() for x in line.split(",")] + ["", "", "", ""]
+                out[p[0]] = (p[1], p[2], p[3])
+    except OSError:
+        pass
+    return out
+
+
+def quota_items(quota):
+    """표에 보여 줄 휴가 항목: 기본 항목 + 부여 일수 파일에 있는 그 밖의 항목"""
+    base = [LAST_ITEM, "특별휴가", "병가", "돌봄휴가", "수방휴가", "제설휴가", "생일휴가", "포상휴가", "헌혈휴가"]
+    return base + sorted({it for (_n, it) in quota} - set(base))
+
+
+def leave_detail(name, item, year, holiday_fn, db_path=DB_PATH):
+    """사용 일수의 근거: [(일자, 센 일수, 제외된 날, 제목)] + 조퇴 차감 기록"""
+    import leave_days as ld
+    ps, pe = dt.date(year, 1, 1), dt.date(year, 12, 31)
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        "SELECT title, event_dt, end_date FROM events WHERE TRIM(reason) = ? AND substr(event_dt,1,10) <= ? AND "
+        "(CASE WHEN end_date <> '' THEN end_date ELSE substr(event_dt,1,10) END) >= ? ORDER BY event_dt",
+        (item, pe.isoformat(), ps.isoformat())).fetchall()
+    conn.close()
+    out = []
+    for r in rows:
+        if name not in (r["title"] or ""):
+            continue
+        s, e = r["event_dt"][:10], r["end_date"] or ""
+        counted = [d for d in ld.leave_day_list(s, e, holiday_fn) if ps <= d <= pe]
+        skipped = [f"{d:%m/%d}({why})" for d, why in ld.excluded_days(s, e, holiday_fn) if ps <= d <= pe]
+        out.append((s if not e else f"{s} ~ {e}", len(counted) * WEIGHT.get(item, 1.0),
+                    ", ".join(skipped), r["title"]))
+    for a in load_adjust(db_path):
+        if a.get("name") == name and a.get("item") == item and a.get("year") == year:
+            out.append((a["date"], a.get("days", 0), "", "조퇴·반가 8시간 차감 기록"))
+    return out
+
+
+def _adjust_path(db_path):
+    return os.path.join(_data_dir(db_path), "leave_adjust.json")
+
+
+def load_adjust(db_path=DB_PATH):
+    try:
+        with open(_adjust_path(db_path), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _save_adjust(db_path, data):
+    with open(_adjust_path(db_path), "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def add_adjust(db_path, name, year, item, days=1.0, note="조퇴·반가 8시간"):
+    data = load_adjust(db_path)
+    nid = max([a.get("id", 0) for a in data] + [0]) + 1
+    data.append({"id": nid, "name": name, "year": year, "item": item, "days": days,
+                 "date": dt.date.today().isoformat(), "note": note})
+    _save_adjust(db_path, data)
+    return nid
+
+
+def remove_adjust(db_path, adj_id):
+    _save_adjust(db_path, [a for a in load_adjust(db_path) if a.get("id") != adj_id])
+
+
+def early_summary(year, db_path=DB_PATH):
+    """조회 연도 기준 조퇴+반가 누적/차감 현황:
+    {이름: {total, early, half, done, can, rest}} (total, early, half, rest는 분 / done, can은 일)"""
+    mins, detail = compute_early(dt.date(year, 1, 1), dt.date(year, 12, 31), db_path)
+    by = early_by_item(detail)
+    adj = [a for a in load_adjust(db_path) if a.get("year") == year]
+    day_min = HOURS_PER_DAY * 60
+    out = {}
+    for n in ROSTER:
+        done = sum(a.get("days", 0) for a in adj if a.get("name") == n)
+        total = mins[n]
+        out[n] = {"total": total, "early": by.get((n, EARLY_ITEM), 0),
+                  "half": sum(by.get((n, h), 0) for h in HALF_ITEMS), "done": done,
+                  "can": max(0, int(total // day_min) - done), "rest": total - done * day_min}
+    return out
+
+
+def remaining_days(name, item, year, days_used, quota, adjusts):
+    """항목의 남은 일수. 부여 일수가 기록되지 않았으면 None.
+    남은 일수 = 부여 - 달력 사용(days_used[name][item]) - 조퇴 차감 기록"""
+    q = quota.get((name, item))
+    if q is None:
+        return None
+    ded = sum(a.get("days", 0) for a in adjusts
+              if a.get("name") == name and a.get("item") == item and a.get("year") == year)
+    return q - days_used.get(name, {}).get(item, 0) - ded
+
+
+def write_early_csv(path, summary, adjusts, year):
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(["이름", "조퇴(H)", "반가(H)", "누적 합계(H)", "차감 완료(일)", "차감 가능(일)", "남은 시간(H)", "차감 내역"])
+        for n in ROSTER:
+            s = summary[n]
+            hist = ", ".join(f"{a['item']} {a['days']:g}일({a['date']})" for a in adjusts
+                             if a.get("name") == n and a.get("year") == year)
+            w.writerow([n, f"{s['early'] / 60:g}", f"{s['half'] / 60:g}", f"{s['total'] / 60:g}",
+                        f"{s['done']:g}", f"{s['can']:g}", f"{s['rest'] / 60:g}", hist])
 
 
 def main():

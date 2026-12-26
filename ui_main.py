@@ -1395,7 +1395,7 @@ class App(tk.Tk):
 
         self.var_fixed_h = tk.BooleanVar(value=self.settings.get("fixed_height", False))
         self.cal.fixed_height = self.var_fixed_h.get()
-        ttk.Checkbutton(chk, text="날짜 세로 간격 유지", style="V.TCheckbutton",
+        ttk.Checkbutton(chk, text="달력 세로 간격 유지", style="V.TCheckbutton",
                         variable=self.var_fixed_h,
                         command=self.on_toggle_fixed_h).grid(
             row=0, column=1, sticky="w", pady=(0, 4))
