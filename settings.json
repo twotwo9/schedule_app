@@ -25,7 +25,7 @@
     "w": 1312,
     "h": 822
   },
-  "frozen": false,
+  "frozen": true,
   "pos_btn_lock": false,
   "title_pad_bottom": 0,
   "title_valign": "top",
@@ -37,12 +37,7 @@
   "box_form_color": "#f4f400",
   "box_duty_color": "#f4f400",
   "duty_overrides": {
-    "2026-12-25": {
-      "이여행": "소장",
-      "박동열": "업무지원",
-      "박주형": "과지원",
-      "이우건": "조합업무"
-    }
+    "2026-12-26": {}
   },
   "duty_work_color": "#a2a2ff",
   "duty_work_head_color": "#00ca00",

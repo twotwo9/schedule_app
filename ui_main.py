@@ -1360,8 +1360,11 @@ class App(tk.Tk):
         self.var_enddate.trace_add("write", lambda *a: self._update_ed_hint())
         self.bind_all("<Button-1>", self._release_enddate_focus, add="+")
         self._update_ed_hint()
-        btns = ttk.Frame(form)
-        btns.grid(row=3, column=0, columnspan=4, pady=6)
+        btnrow = ttk.Frame(form)
+        btnrow.grid(row=3, column=0, columnspan=4, sticky="ew", pady=6)
+        btns = ttk.Frame(btnrow)
+        btns.pack(side="left", expand=True)      # 등록/수정 취소는 가운데 유지
+        ttk.Button(btnrow, style="Compact.TButton", text="휴가(근무)통계", command=self.open_leave_stats).pack(side="right")
         self.btn_add = ttk.Button(btns, style="Compact.TButton", text="등록", command=self.on_add)
         self.btn_add.pack(side="left", padx=2)
         self.btn_cancel = ttk.Button(btns, style="Compact.TButton", text="수정 취소", command=self.end_edit)
@@ -2725,6 +2728,16 @@ class App(tk.Tk):
             for m, (text, tag) in enumerate(segs):
                 widget.insert("end", text.rstrip() if m == len(segs) - 1 else text, tag)
         widget.configure(state="disabled", height=len(lines))
+
+    def open_leave_stats(self):
+        """재적 인원별 휴가 항목 통계 창"""
+        try:
+            from leave_stats_window import open_leave_stats
+            open_leave_stats(self, holiday_fn=globals().get("holiday_name"),
+                             db_path=globals().get("DB_PATH"))
+        except Exception as e:
+            from tkinter import messagebox
+            messagebox.showerror("휴가(근무)통계", f"휴가(근무)통계 창을 열 수 없습니다.\n{e}", parent=self)
 
     def open_duty_settings(self):
         """인원별 오늘 상태 설정(병가, 장례, 결혼, 육아휴가 등 범례에 없는 상황)"""
