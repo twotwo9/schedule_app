@@ -89,6 +89,15 @@ DEFAULT_REASONS = ["특별휴가", "수방휴가", "제설휴가", "연차휴가
                    "생일휴가", "돌봄휴가", "건강검진", "경조사"]
 
 
+def _win_titlebar(win):
+    # 제목 표시줄 색을 메인 화면과 같게 (win_titlebar.py가 없으면 건너뜀)
+    try:
+        import win_titlebar
+        win_titlebar.apply_soon(win)
+    except ImportError:
+        pass
+
+
 def _load_list(path, defaults, header):
     """한 줄에 하나씩 적은 목록 파일 읽기(#은 주석). 없으면 기본값으로 생성"""
     if not os.path.exists(path):
@@ -1909,6 +1918,7 @@ class App(tk.Tk):
             self.settings_win.lift()
             return
         win = tk.Toplevel(self)
+        _win_titlebar(win)
         win.withdraw()
         win.attributes("-alpha", 0.0)
         win.title("설정")

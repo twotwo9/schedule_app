@@ -7,12 +7,39 @@
 필요 파일: 같은 폴더의 leave_stats.py, leave_days.py, import_quota.py, xlsx_writer.py (집계 규칙은 leave_stats.py 설명 참고)
 """
 import datetime as dt
+import json
 import os
+import re
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
 import leave_stats as LS
+
+
+try:
+    import win_titlebar            # 제목 표시줄 색을 메인 화면과 맞춤 (없으면 건너뜀)
+except ImportError:
+    win_titlebar = None
+
+_GEO = re.compile(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$")
+
+
+def _safe_geometry(win, geo):
+    """저장된 창 크기/위치. 화면 밖으로 나가 있으면 위치는 버리고 크기만 쓴다"""
+    m = _GEO.match(str(geo or ""))
+    if not m:
+        return None
+    w, h, x, y = (int(v) for v in m.groups())
+    if w < 600 or h < 300:
+        return None
+    try:
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+    except tk.TclError:
+        return f"{w}x{h}"
+    if -w + 100 < x < sw - 100 and -10 <= y < sh - 100:
+        return f"{w}x{h}+{x}+{y}"
+    return f"{w}x{h}"
 
 
 def _period(year, month_text):
@@ -51,7 +78,7 @@ def _faint_color(tree):
 def _make_tree(parent, cols, first_w, col_w):
     box = ttk.Frame(parent)
     box.pack(fill="both", expand=True)
-    tree = ttk.Treeview(box, columns=cols, show="headings", selectmode="browse")
+    tree = ttk.Treeview(box, columns=cols, show="headings", selectmode="browse", style="Stats.Treeview")
     for c in cols:
         tree.heading(c, text=c)
         tree.column(c, width=first_w if c == cols[0] else col_w, minwidth=50, anchor="center", stretch=False)
@@ -91,6 +118,19 @@ def _make_tree(parent, cols, first_w, col_w):
 
 
 def _build(win, holiday_fn, db_path):
+    sdir = os.path.dirname(os.path.abspath(db_path))
+
+    def tb(window):
+        try:                                   # 창 가장자리가 기본 흰색으로 비치지 않게 현재 테마 배경으로
+            bgc = ttk.Style(window).lookup("TFrame", "background")
+            if bgc:
+                window.configure(bg=bgc)
+        except tk.TclError:
+            pass
+        if win_titlebar is not None:
+            win_titlebar.apply_soon(window, sdir, border=True)
+    tb(win)
+
     state = {"days": None, "cnt": None, "label": "", "w_cnt": None, "w_min": None,
              "w_detail": [], "w_missing": 0, "early": {}, "early_items": {}, "e_sum": None, "year": dt.date.today().year,
              "ydays": None}
@@ -249,6 +289,7 @@ def _build(win, holiday_fn, db_path):
         total = sum(r[1] for r in rows)
         quota = LS.load_quota(db_path).get((name, item))
         dlg = tk.Toplevel(win)
+        tb(dlg)
         dlg.title(f"{name} · {item} 사용 내역 ({year})")
         dlg.geometry("760x340")
         dlg.transient(win)
@@ -285,6 +326,7 @@ def _build(win, holiday_fn, db_path):
         show_work()
         show_early()
         show_quota()
+        remember()
 
     def save_excel():
         """4개 탭의 표를 한 엑셀 파일(탭마다 시트)로 저장. 지금 보고 있는 탭이 열린 상태로 저장됨"""
@@ -314,6 +356,7 @@ def _build(win, holiday_fn, db_path):
             return
         rows = [d for d in state["w_detail"] if d[0] == name]
         dw = tk.Toplevel(win)
+        tb(dw)
         dw.title(f"{name} 근무 내역 ({state['label']})")
         dw.geometry("720x360")
         cols = ("항목", "일자", "시간", "근무 시간", "제목")
@@ -349,8 +392,8 @@ def _build(win, holiday_fn, db_path):
         quota, adj = LS.load_quota(db_path), LS.load_adjust(db_path)
         items = LS.DEDUCT_ORDER + [LS.LAST_ITEM]
         rem = {it: LS.remaining_days(name, it, year, used, quota, adj) for it in items}
-        others_left = any(rem[it] is not None and rem[it] > 0 for it in LS.DEDUCT_ORDER)
         dlg = tk.Toplevel(win)
+        tb(dlg)
         dlg.title(f"조퇴 차감 - {name}")
         dlg.transient(win)
         body = ttk.Frame(dlg, padding=14)
@@ -364,16 +407,12 @@ def _build(win, holiday_fn, db_path):
             r_ = rem[it]
             ok = r_ is None or r_ > 0
             note = "부여 일수 미기록" if r_ is None else f"잔여 {r_:g}일"
-            if it == LS.LAST_ITEM:
-                if others_left:
-                    ok = False
-                    note += " (다른 휴가가 남아 있으면 선택 불가)"
-                else:
-                    note += " (마지막 순서)"
             ttk.Radiobutton(body, text=f"{it}  -  {note}", value=it, variable=choice,
                             state="normal" if ok else "disabled").pack(anchor="w", pady=1)
-            if ok and first is None:
+            if ok and first is None and it != LS.LAST_ITEM:
                 first = it
+        if first is None and (rem[LS.LAST_ITEM] is None or rem[LS.LAST_ITEM] > 0):
+            first = LS.LAST_ITEM          # 다른 휴가가 모두 선택 불가일 때만 기본 선택
         if first:
             choice.set(first)
 
@@ -398,6 +437,7 @@ def _build(win, holiday_fn, db_path):
             return
         year = state["year"]
         dlg = tk.Toplevel(win)
+        tb(dlg)
         dlg.title(f"차감 내역 - {name} ({year})")
         dlg.geometry("460x320")
         dlg.transient(win)
@@ -424,10 +464,11 @@ def _build(win, holiday_fn, db_path):
         fill()
         ttk.Button(dlg, text="선택 기록 취소", command=cancel).pack(anchor="e", padx=8, pady=8)
 
-    def import_sheet():
+    def import_sheet(owner=None):
+        owner = owner or win
         """휴가현황 엑셀(또는 CSV)을 선택해 '휴가총괄' 시트의 총일수/입사일 등을 불러온다"""
         path = filedialog.askopenfilename(
-            parent=win, title="휴가현황 엑셀 파일 선택 ('휴가총괄' 시트를 읽습니다)",
+            parent=owner, title="휴가현황 엑셀 파일 선택 ('휴가총괄' 시트를 읽습니다)",
             filetypes=[("엑셀/CSV", "*.xls *.xlsx *.xlsm *.csv"), ("모든 파일", "*.*")])
         if not path:
             return
@@ -437,18 +478,18 @@ def _build(win, holiday_fn, db_path):
         except ImportError:
             messagebox.showerror(
                 "휴가총괄 불러오기", "엑셀을 읽는 모듈(.xls: xlrd, .xlsx: openpyxl)이 없습니다.\n"
-                "엑셀에서 '휴가총괄' 시트를 CSV로 저장한 뒤 그 파일을 선택하세요.", parent=win)
+                "엑셀에서 '휴가총괄' 시트를 CSV로 저장한 뒤 그 파일을 선택하세요.", parent=owner)
             return
         except Exception as e:
-            messagebox.showerror("휴가총괄 불러오기", f"파일을 읽지 못했습니다.\n{e}", parent=win)
+            messagebox.showerror("휴가총괄 불러오기", f"파일을 읽지 못했습니다.\n{e}", parent=owner)
             return
         if not rows:
-            messagebox.showwarning("휴가총괄 불러오기", "'휴가총괄' 시트를 찾지 못했습니다.", parent=win)
+            messagebox.showwarning("휴가총괄 불러오기", "'휴가총괄' 시트를 찾지 못했습니다.", parent=owner)
             return
         try:
             data = IQ.parse_any(rows)
         except Exception as e:
-            messagebox.showerror("휴가총괄 불러오기", f"시트 형식을 읽지 못했습니다.\n{e}", parent=win)
+            messagebox.showerror("휴가총괄 불러오기", f"시트 형식을 읽지 못했습니다.\n{e}", parent=owner)
             return
         n_items = sum(len(x[4]) for x in data)
         folder = os.path.dirname(os.path.abspath(db_path))
@@ -456,16 +497,158 @@ def _build(win, holiday_fn, db_path):
                 "휴가총괄 불러오기",
                 f"{os.path.basename(path)}\n{len(data)}명, 총일수 {n_items}건을 읽었습니다.\n\n"
                 "leave_quota.txt(부여 일수)와 staff_info.txt(입사일·자녀수·생일월)를 이 내용으로 바꿉니다.\n"
-                "기존 파일은 .bak 으로 백업됩니다. 계속할까요?", parent=win):
+                "기존 파일은 .bak 으로 백업됩니다. 계속할까요?", parent=owner):
             return
         try:
             lines = IQ.write_outputs(data, folder)
         except OSError as e:
-            messagebox.showerror("휴가총괄 불러오기", f"저장하지 못했습니다.\n{e}", parent=win)
+            messagebox.showerror("휴가총괄 불러오기", f"저장하지 못했습니다.\n{e}", parent=owner)
             return
-        messagebox.showinfo("휴가총괄 불러오기", "\n".join(lines[:12]), parent=win)
+        messagebox.showinfo("휴가총괄 불러오기", "\n".join(lines[:12]), parent=owner)
         status.set("휴가총괄에서 부여 일수를 불러왔습니다.")
         refresh()
+
+    cfg_path = os.path.join(os.path.dirname(os.path.abspath(db_path)), "leave_stats_settings.json")
+    try:
+        with open(cfg_path, encoding="utf-8") as f:
+            cfg = json.load(f)
+        if not isinstance(cfg, dict):
+            cfg = {}
+    except (OSError, ValueError):
+        cfg = {}
+    ready_font = tkfont.nametofont("TkDefaultFont").copy()
+    win._ready_font = ready_font
+
+    def save_cfg():
+        try:
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+
+    def apply_ready_style():
+        """조퇴 정산 탭에서 차감 가능한 줄의 색상/굵기/크기 적용"""
+        base = tkfont.nametofont("TkDefaultFont")
+        ready_font.configure(size=cfg.get("ready_size") or base.cget("size"),
+                             weight="bold" if cfg.get("ready_bold", True) else "normal")
+        etree.tag_configure("ready", font=ready_font, foreground=cfg.get("ready_color") or "")
+        try:
+            lh = max(base.metrics("linespace"), ready_font.metrics("linespace"))
+            ttk.Style(win).configure("Stats.Treeview", rowheight=lh + 6)
+        except tk.TclError:
+            pass
+
+    def open_settings():
+        old = getattr(win, "_stats_cfg_win", None)
+        try:
+            if old is not None and old.winfo_exists():
+                old.lift()
+                return
+        except tk.TclError:
+            pass
+        dlg = tk.Toplevel(win)
+        tb(dlg)
+        win._stats_cfg_win = dlg
+        dlg.title("설정")
+        dlg.transient(win)
+        body = ttk.Frame(dlg, padding=12)
+        body.pack(fill="both", expand=True)
+        box1 = ttk.LabelFrame(body, text="휴가총괄", padding=8)
+        box1.pack(fill="x")
+        ttk.Label(box1, foreground="gray", wraplength=360, justify="left",
+                  text="휴가현황 엑셀의 '휴가총괄' 시트에서 부여 일수, 입사일, 자녀수, 생일월을 불러옵니다."
+                  ).pack(anchor="w")
+        ttk.Button(box1, text="휴가총괄 불러오기", command=lambda: import_sheet(dlg)).pack(anchor="w", pady=(6, 0))
+
+        box2 = ttk.LabelFrame(body, text="조퇴 정산 - 차감 가능한 줄 표시", padding=8)
+        box2.pack(fill="x", pady=(10, 0))
+        base_size = abs(int(tkfont.nametofont("TkDefaultFont").cget("size")))
+        row = ttk.Frame(box2)
+        row.pack(fill="x")
+        size_var = tk.StringVar(value=str(cfg.get("ready_size") or base_size))
+        bold_var = tk.BooleanVar(value=bool(cfg.get("ready_bold", True)))
+        preview = tk.Label(box2, text="이름  차감 가능 1일  (미리보기)", anchor="w")
+
+        def refresh_preview():
+            preview.configure(font=ready_font, fg=cfg.get("ready_color") or "black")
+
+        def changed():
+            apply_ready_style()
+            refresh_preview()
+            save_cfg()
+
+        def on_size(*_):
+            try:
+                n = max(7, min(24, int(size_var.get())))
+            except ValueError:
+                return
+            cfg["ready_size"] = None if n == base_size else n
+            changed()
+
+        def on_bold():
+            cfg["ready_bold"] = bold_var.get()
+            changed()
+
+        def pick_color():
+            from tkinter import colorchooser
+            res = colorchooser.askcolor(color=cfg.get("ready_color") or None, parent=dlg, title="색상 선택")
+            if res and res[1]:
+                cfg["ready_color"] = res[1]
+                changed()
+
+        def reset():
+            cfg.pop("ready_color", None)
+            cfg.pop("ready_size", None)
+            cfg["ready_bold"] = True
+            size_var.set(str(base_size))
+            bold_var.set(True)
+            changed()
+
+        ttk.Label(row, text="크기").pack(side="left")
+        sp = ttk.Spinbox(row, from_=7, to=24, width=4, textvariable=size_var, command=on_size)
+        sp.pack(side="left", padx=(4, 10))
+        sp.bind("<Return>", on_size)
+        sp.bind("<FocusOut>", on_size)
+        try:
+            cbold = ttk.Checkbutton(row, text="굵게", variable=bold_var, command=on_bold, style="V.TCheckbutton")
+        except tk.TclError:
+            cbold = ttk.Checkbutton(row, text="굵게", variable=bold_var, command=on_bold)
+        cbold.pack(side="left", padx=(0, 10))
+        ttk.Button(row, text="색상", command=pick_color).pack(side="left")
+        ttk.Button(row, text="기본", command=reset).pack(side="left", padx=(4, 0))
+        preview.pack(fill="x", pady=(8, 0))
+        refresh_preview()
+        ttk.Button(body, text="닫기", command=dlg.destroy).pack(anchor="e", pady=(10, 0))
+
+    geo = _safe_geometry(win, cfg.get("geometry"))
+    if geo:
+        win.geometry(geo)
+    geo_job = {"id": None}
+
+    def remember(*_):
+        """현재 설정 상태(연도/월, 각 탭 보기, 마지막 탭, 창 크기/위치)를 저장"""
+        cfg.update(year=year_var.get(), month=month_var.get(), mode_leave=mode_var.get(),
+                   mode_work=wmode_var.get(), mode_quota=qmode_var.get())
+        try:
+            cfg["tab"] = nb.index(nb.select())
+            cfg["geometry"] = win.geometry()
+        except tk.TclError:
+            pass
+        save_cfg()
+
+    def on_configure(e):
+        if e.widget is not win:
+            return
+        if geo_job["id"]:
+            try:
+                win.after_cancel(geo_job["id"])
+            except tk.TclError:
+                pass
+        geo_job["id"] = win.after(700, remember)
+
+    def on_close():
+        remember()
+        win.destroy()
 
     top = ttk.Frame(win, padding=(8, 8, 8, 4))
     top.pack(fill="x")
@@ -478,7 +661,7 @@ def _build(win, holiday_fn, db_path):
     cb.pack(side="left", padx=(4, 12))
     cb.bind("<<ComboboxSelected>>", refresh)
     ttk.Button(top, text="엑셀 저장", command=save_excel).pack(side="right")
-    ttk.Button(top, text="휴가총괄 불러오기", command=import_sheet).pack(side="right", padx=(0, 6))
+    ttk.Button(top, text="설정", command=open_settings).pack(side="right", padx=(0, 6))
     ttk.Button(top, text="새로고침", command=refresh).pack(side="right", padx=(0, 6))
 
     nb = ttk.Notebook(win)
@@ -496,7 +679,7 @@ def _build(win, holiday_fn, db_path):
     bar.pack(fill="x")
     for text in ("일수", "건수"):
         ttk.Radiobutton(bar, text=text, value=text, variable=mode_var,
-                        command=show_leave).pack(side="left", padx=(0, 6))
+                        command=lambda: (show_leave(), remember())).pack(side="left", padx=(0, 6))
     ttk.Label(tab1, foreground="gray", wraplength=1100, justify="left",
               text=f"토·일·명절·국경일은 제외, 같은 날 중복은 1회, 하루 = 1일. 조퇴(남은 시간, 점심 제외)와 "
                    f"반가(1회 {LS.HALF_DAY_HOURS}시간)는 일수 대신 H로 표시하며 '조퇴 정산' 탭에서 {LS.HOURS_PER_DAY}시간마다 1일로 차감합니다."
@@ -509,7 +692,7 @@ def _build(win, holiday_fn, db_path):
     wbar.pack(fill="x")
     for text in ("함께", "건수", "시간"):
         ttk.Radiobutton(wbar, text=text, value=text, variable=wmode_var,
-                        command=show_work).pack(side="left", padx=(0, 6))
+                        command=lambda: (show_work(), remember())).pack(side="left", padx=(0, 6))
     wnote = tk.StringVar(value="")
     ttk.Label(tab2, textvariable=wnote, foreground="gray", wraplength=1100,
               justify="left").pack(anchor="w", pady=(2, 4))
@@ -525,19 +708,20 @@ def _build(win, holiday_fn, db_path):
     ttk.Label(tab3, foreground="gray", wraplength=1100, justify="left",
               text=f"조회 연도 기준. 조퇴 시간 = 조퇴 시각 ~ {LS.WORK_END}(점심 12~13시 제외), 반가는 1회 {LS.HALF_DAY_HOURS}시간으로 함께 누적합니다. "
                    f"{LS.HOURS_PER_DAY}시간이 쌓이면 1일 차감 가능(굵게 표시). 월 선택과는 무관합니다. "
-                   f"{LS.LAST_ITEM}는 다른 휴가의 잔여가 없을 때만 선택할 수 있습니다."
+                   f"차감할 휴가는 {LS.LAST_ITEM}를 포함해 잔여가 있는 항목 중에서 자유롭게 선택할 수 있습니다. "
+                   f"차감 가능한 줄의 색상·굵기·크기는 [설정]에서 바꿉니다."
               ).pack(anchor="w", pady=(4, 4))
     ecols = ["이름", "조퇴", "반가", "누적 합계", "차감 완료", "차감 가능", "남은 시간", "차감 내역"]
     etree = _make_tree(tab3, ecols, 80, 90)
     record(etree, "조퇴 정산", ecols)
     etree.column("차감 내역", width=480, anchor="w")
-    etree.tag_configure("ready", font=bold)
+    apply_ready_style()
 
     qbar = ttk.Frame(tab4)
     qbar.pack(fill="x")
     for text in ("사용/잔여", "사용/부여", "부여", "사용", "잔여"):
         ttk.Radiobutton(qbar, text=text, value=text, variable=qmode_var,
-                        command=show_quota).pack(side="left", padx=(0, 6))
+                        command=lambda: (show_quota(), remember())).pack(side="left", padx=(0, 6))
     qnote = tk.StringVar(value="")
     ttk.Label(tab4, textvariable=qnote, foreground="gray", wraplength=1100,
               justify="left").pack(anchor="w", pady=(2, 4))
@@ -551,6 +735,30 @@ def _build(win, holiday_fn, db_path):
     qtree.bind("<Double-1>", lambda e: open_quota_detail(e))
 
     ttk.Label(win, textvariable=status, padding=(8, 4, 8, 8)).pack(anchor="w")
+
+    # 저장된 설정 복원 (연도/월, 각 탭의 보기, 마지막 탭)
+    try:
+        if 2000 <= int(cfg.get("year", 0)) <= 2100:
+            year_var.set(str(int(cfg["year"])))
+    except (TypeError, ValueError):
+        pass
+    if cfg.get("month") in ["전체"] + [f"{m}월" for m in range(1, 13)]:
+        month_var.set(cfg["month"])
+    if cfg.get("mode_leave") in ("일수", "건수"):
+        mode_var.set(cfg["mode_leave"])
+    if cfg.get("mode_work") in ("함께", "건수", "시간"):
+        wmode_var.set(cfg["mode_work"])
+    if cfg.get("mode_quota") in ("사용/잔여", "사용/부여", "부여", "사용", "잔여"):
+        qmode_var.set(cfg["mode_quota"])
+    try:
+        tabs = nb.tabs()
+        if isinstance(cfg.get("tab"), int) and 0 <= cfg["tab"] < len(tabs):
+            nb.select(tabs[cfg["tab"]])
+    except (tk.TclError, TypeError):
+        pass
+    nb.bind("<<NotebookTabChanged>>", remember)
+    win.bind("<Configure>", on_configure, add="+")
+    win.protocol("WM_DELETE_WINDOW", on_close)
     refresh()
 
 

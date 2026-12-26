@@ -28,6 +28,15 @@ from ui_widgets import ScrollFrame, setup_time_combo
 from winapi import set_titlebar_color
 
 
+def _win_titlebar(win):
+    # 제목 표시줄 색을 메인 화면과 같게 (win_titlebar.py가 없으면 건너뜀)
+    try:
+        import win_titlebar
+        win_titlebar.apply_soon(win)
+    except ImportError:
+        pass
+
+
 class SettingsMixin:
     """설정 창과 엑셀 내보내기 버튼"""
 
@@ -37,6 +46,7 @@ class SettingsMixin:
             self.settings_win.lift()
             return
         win = tk.Toplevel(self)
+        _win_titlebar(win)
         win.withdraw()
         win.attributes("-alpha", 0.0)
         win.title("설정")
@@ -454,6 +464,7 @@ class SettingsMixin:
     def _ask_leave_types(self, parent, items):
         """차감 휴가가 정해지지 않은 반가·조퇴 일정에 대해 항목을 고르는 창. 계속하면 True"""
         win = tk.Toplevel(parent)
+        _win_titlebar(win)
         win.title("차감 휴가 지정")
         win.configure(bg=T["bg"])
         win.transient(parent)

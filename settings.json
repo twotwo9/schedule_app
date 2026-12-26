@@ -37,7 +37,12 @@
   "box_form_color": "#f4f400",
   "box_duty_color": "#f4f400",
   "duty_overrides": {
-    "2026-12-26": {}
+    "2026-12-26": {
+      "이여행": "소장",
+      "박동열": "업무지원",
+      "박주형": "과지원",
+      "이우건": "조합업무"
+    }
   },
   "duty_work_color": "#a2a2ff",
   "duty_work_head_color": "#00ca00",

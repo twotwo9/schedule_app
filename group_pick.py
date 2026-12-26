@@ -18,6 +18,15 @@ _PAT = re.compile(r"^(.*?)\((.+)\)$", re.S)
 
 
 # ---------- 제목 목록 ----------
+def _win_titlebar(win):
+    # 제목 표시줄 색을 메인 화면과 같게 (win_titlebar.py가 없으면 건너뜀)
+    try:
+        import win_titlebar
+        win_titlebar.apply_soon(win)
+    except ImportError:
+        pass
+
+
 def title_names(lines):
     """_load_list()가 읽은 줄 -> 풀다운에 보일 제목 목록 ('제목, 근무'는 '제목'만). 근무 제목은 따로 기억
     '제목, 근무, 사유' 로 적으면 선택한 인원은 제목에, 항목 이름은 사유 칸에 들어간다"""
@@ -117,6 +126,7 @@ def fit_detail_rows(app):
 def ask_members(parent, title, names, preselected=()):
     """재적 명단 체크 목록. 확인하면 명단 순서대로 선택한 이름 리스트, 취소하면 None"""
     top = tk.Toplevel(parent)
+    _win_titlebar(top)
     top.title(f"{title} - 인원 선택")
     top.transient(parent)
     top.resizable(False, False)
